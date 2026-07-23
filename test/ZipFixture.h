@@ -29,7 +29,7 @@ inline void put(vector<uint8_t> &bytes, uint64_t value, size_t width)
 
 inline vector<pair<string, string>> readEntries(const string &path)
 {
-    ZipSerialize zip(path, false);
+    auto zip = ZipSerialize::open(path);
     vector<pair<string, string>> result;
     for(string_view name: zip.list())
         result.emplace_back(name, zip.read(name)());

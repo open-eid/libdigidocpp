@@ -27,7 +27,6 @@
 #include <openssl/crypto.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
-#include <zlib.h>
 
 #ifdef TEST_PKCS11_DRIVER
 #include <crypto/PKCS11Signer.h>
@@ -45,6 +44,7 @@
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <thread>
 
@@ -101,97 +101,22 @@ BOOST_GLOBAL_FIXTURE(TestFixture);
 
 namespace
 {
-using digidoc::test::put;
-
-class SyntheticZip
+vector<test::Entry> appendEntries(vector<test::Entry> entries, size_t count)
 {
-public:
-    SyntheticZip(size_t count, uint32_t compressed, uint32_t uncompressed, bool asic = false)
-        : path(util::File::tempFileName())
+    entries.reserve(entries.size() + count);
+    for(size_t i = 0; i < count; ++i)
+        entries.push_back({"entry-" + to_string(i), "data"});
+    return entries;
+}
+
+void declareEntrySizes(test::Fixture &zip, uint32_t size)
+{
+    for(size_t offset: zip.central)
     {
-        vector<unsigned char> data;
-        vector<uint32_t> offsets;
-        vector<string> names;
-        vector<string> contents(count);
-        if(asic)
-        {
-            contents.at(0) = "application/vnd.etsi.asic-e+zip";
-            contents.at(1) = "<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\">"
-                "<manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.etsi.asic-e+zip\"/>";
-            for(size_t i = 2; i < count; ++i)
-                contents[1] += "<manifest:file-entry manifest:full-path=\"entry-" + to_string(i) + "\" manifest:media-type=\"text/plain\"/>";
-            contents[1] += "</manifest:manifest>";
-        }
-        auto crc = [&](size_t i) { return uint32_t(crc32(0, reinterpret_cast<const Bytef*>(contents[i].data()), uInt(contents[i].size()))); };
-        for(size_t i = 0; i < count; ++i)
-        {
-            names.push_back(asic && i < 2 ? (i == 0 ? "mimetype" : "META-INF/manifest.xml") : "entry-" + to_string(i));
-            offsets.push_back(uint32_t(data.size()));
-            put(data, 0x04034b50, 4);
-            put(data, 20, 2);
-            put(data, 0, 2);
-            put(data, 0, 2);
-            put(data, 0, 2);
-            put(data, 0, 2);
-            put(data, crc(i), 4);
-            put(data, uint32_t(contents[i].size()), 4);
-            put(data, uint32_t(contents[i].size()), 4);
-            put(data, uint16_t(names.back().size()), 2);
-            put(data, 0, 2);
-            data.insert(data.end(), names.back().cbegin(), names.back().cend());
-            data.insert(data.end(), contents[i].cbegin(), contents[i].cend());
-        }
-
-        const uint32_t centralDirectoryOffset = uint32_t(data.size());
-        for(size_t i = 0; i < count; ++i)
-        {
-            put(data, 0x02014b50, 4);
-            put(data, 20, 2);
-            put(data, 20, 2);
-            put(data, 0, 2);
-            put(data, 0, 2);
-            put(data, 0, 2);
-            put(data, 0, 2);
-            put(data, crc(i), 4);
-            put(data, asic ? uint32_t(contents[i].size()) : compressed, 4);
-            put(data, asic ? uint32_t(contents[i].size()) : uncompressed, 4);
-            put(data, uint16_t(names[i].size()), 2);
-            put(data, 0, 2);
-            put(data, 0, 2);
-            put(data, 0, 2);
-            put(data, 0, 2);
-            put(data, 0, 4);
-            put(data, offsets[i], 4);
-            data.insert(data.end(), names[i].cbegin(), names[i].cend());
-        }
-
-        const uint32_t centralDirectorySize = uint32_t(data.size()) - centralDirectoryOffset;
-        put(data, 0x06054b50, 4);
-        put(data, 0, 2);
-        put(data, 0, 2);
-        put(data, uint16_t(count), 2);
-        put(data, uint16_t(count), 2);
-        put(data, centralDirectorySize, 4);
-        put(data, centralDirectoryOffset, 4);
-        put(data, 0, 2);
-
-        ofstream file(path, ios::binary | ios::trunc);
-        file.write(reinterpret_cast<const char*>(data.data()), streamsize(data.size()));
-        if(!file)
-            throw runtime_error("Failed to create synthetic ZIP test input");
+        zip.patch(offset + 20, size, 4);
+        zip.patch(offset + 24, size, 4);
     }
-
-    ~SyntheticZip()
-    {
-        error_code ec;
-        fs::remove(path, ec);
-    }
-
-    string name() const { return path.string(); }
-
-private:
-    fs::path path;
-};
+}
 
 bool isDecompressionLimit(const Exception &e) { return exceptionContains(e, "ZIP decompression limit exceeded"); }
 bool isEntryCountLimit(const Exception &e) { return exceptionContains(e, "maximum entry count"); }
@@ -210,14 +135,15 @@ struct TemporaryContainer
 
 void copyZip(const string &from, const string &to, const function<void(string_view name, string &data)> &edit)
 {
-    ZipSerialize original(from, false);
-    ZipSerialize zip(to, true);
+    auto original = ZipSerialize::open(from);
+    auto zip = ZipSerialize::create(to);
     for(string_view name: original.list())
     {
         string data = original.read(name);
         edit(name, data);
         zip.addFile(name, {}, name != "mimetype")(data);
     }
+    zip.finish();
 }
 
 void appendToTimeStampToken(string_view name, string &data)
@@ -989,7 +915,7 @@ BOOST_AUTO_TEST_CASE(archiveTimeStampEmptyReferenceURI)
         BOOST_REQUIRE_NO_THROW(d->save());
     }
 
-    ZipSerialize original(signedContainer.name(), false);
+    auto original = ZipSerialize::open(signedContainer.name());
     constexpr array<string_view, 2> references {R"(URI="test1.txt")", R"(URI="#)"};
     constexpr array<string_view, 2> replacements {"", R"(URI="")"};
     for(string_view reference: references)
@@ -1005,7 +931,7 @@ BOOST_AUTO_TEST_CASE(archiveTimeStampEmptyReferenceURI)
         fs::remove(temporary.path);
         temporary.path += ".asice";
         {
-            ZipSerialize zip(temporary.name(), true);
+            auto zip = ZipSerialize::create(temporary.name());
             zip.addFile("mimetype", {}, false)(ASiCE::TYPE);
             for(string_view name: original.list())
             {
@@ -1014,6 +940,7 @@ BOOST_AUTO_TEST_CASE(archiveTimeStampEmptyReferenceURI)
                 else if(name != "mimetype")
                     zip.addFile(name, {})(original.read(name).operator string());
             }
+            zip.finish();
         }
         auto d = Container::openPtr(temporary.name());
         BOOST_REQUIRE_EQUAL(d->signatures().size(), 1U);
@@ -1184,24 +1111,6 @@ BOOST_AUTO_TEST_CASE(tslSequenceNumber)
 }
 
 BOOST_AUTO_TEST_SUITE(ZipSerializeSuite)
-static_assert(is_invocable_v<ZipSerialize::Write, vector<uint8_t>>);
-static_assert(!is_invocable_v<ZipSerialize::Write, vector<uint32_t>>);
-static_assert(!is_convertible_v<ZipSerialize::Read, vector<uint32_t>>);
-
-BOOST_AUTO_TEST_CASE(byteBuffer)
-{
-    TemporaryContainer temporary;
-    {
-        ZipSerialize zip(temporary.name(), true);
-        zip.addFile("data", {})(from_base64<vector<std::byte>>("AP8="));
-    }
-    ZipSerialize zip(temporary.name(), false);
-    vector<std::byte> data = zip.read("data");
-    BOOST_REQUIRE_EQUAL(data.size(), 2U);
-    BOOST_CHECK(data[0] == std::byte{0});
-    BOOST_CHECK(data[1] == std::byte{0xff});
-}
-
 BOOST_AUTO_TEST_CASE(usesTemporaryStorageWhenContainerExceedsMemoryLimit)
 {
     BOOST_CHECK(useMemoryForDataFile(1, MAX_MEM_FILE));
@@ -1229,8 +1138,9 @@ BOOST_AUTO_TEST_CASE(reopensHighlyCompressibleData)
 
 BOOST_AUTO_TEST_CASE(rejectsOversizedEntry)
 {
-    SyntheticZip zip(1, 1024U*1024*1024 + 1, 1024U*1024*1024 + 1);
-    BOOST_CHECK_EXCEPTION(Container::openPtr(zip.name()), Exception, isDecompressionLimit);
+    test::Fixture zip(appendEntries({}, 1));
+    declareEntrySizes(zip, 1024U*1024*1024 + 1);
+    BOOST_CHECK_EXCEPTION(Container::openPtr(zip.save()), Exception, isDecompressionLimit);
 }
 
 BOOST_AUTO_TEST_CASE(rejectsOversizedDataFileOnAdd)
@@ -1291,22 +1201,106 @@ BOOST_AUTO_TEST_CASE(rejectsOversizedDataFileOnAdd)
     }
 }
 
+BOOST_AUTO_TEST_CASE(rejectsIncompleteDataFile)
+{
+    enum class Failure { None, UnknownSize, Exception, EarlyEnd, Seek };
+    struct FailingBuffer: streambuf
+    {
+        Failure failure;
+        string data = string(20480, 'x');
+        explicit FailingBuffer(Failure failure): failure(failure) {}
+        int_type underflow() override
+        {
+            if(eback())
+            {
+                if(failure == Failure::Exception)
+                    throw runtime_error("read failed");
+                return traits_type::eof();
+            }
+            const size_t available = failure == Failure::Exception || failure == Failure::EarlyEnd ? data.size() / 2 : data.size();
+            setg(data.data(), data.data(), data.data() + available);
+            return traits_type::to_int_type(*gptr());
+        }
+        pos_type seekoff(off_type, ios_base::seekdir direction, ios_base::openmode) override
+        {
+            return failure != Failure::Seek && failure != Failure::UnknownSize && direction == ios::end ? pos_type(off_type(data.size())) : pos_type(off_type(-1));
+        }
+        pos_type seekpos(pos_type pos, ios_base::openmode) override
+        {
+            if(failure == Failure::Seek)
+                return pos_type(off_type(-1));
+            setg(nullptr, nullptr, nullptr);
+            return pos;
+        }
+    };
+    for(auto failure: {Failure::None, Failure::UnknownSize, Failure::Exception, Failure::EarlyEnd, Failure::Seek})
+    BOOST_TEST_CONTEXT(int(failure))
+    {
+        TemporaryContainer temporary;
+        FailingBuffer buffer(failure);
+        auto container = Container::createPtr(temporary.name());
+        container->addDataFile(make_unique<istream>(&buffer), "data.txt", "text/plain");
+        const auto readFailed = [](const Exception &e) { return exceptionContains(e, "Failed to read data file 'data.txt'"); };
+        if(failure == Failure::None || failure == Failure::UnknownSize)
+        {
+            Digest digest(URI_SHA256);
+            digest.update(reinterpret_cast<const unsigned char*>(buffer.data.data()), buffer.data.size());
+            BOOST_CHECK(container->dataFiles().front()->calcDigest(URI_SHA256) == digest.result());
+            BOOST_CHECK_NO_THROW(container->save());
+            BOOST_CHECK_EQUAL(ZipSerialize::open(temporary.name()).properties("data.txt").size, buffer.data.size());
+            continue;
+        }
+        BOOST_CHECK_EXCEPTION(container->dataFiles().front()->calcDigest(URI_SHA256), Exception, readFailed);
+        PKCS12Signer signer("signer1.p12", "signer1");
+        signer.setProfile("BES");
+        BOOST_CHECK_EXCEPTION(container->prepareSignature(&signer), Exception, readFailed);
+        BOOST_CHECK(container->signatures().empty());
+        BOOST_CHECK_EXCEPTION(container->save(), Exception, readFailed);
+        BOOST_CHECK_THROW(ZipSerialize::open(temporary.name()), Exception);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rejectsDataFileResizedAfterAdding)
+{
+    for(auto [original, size]: {pair(0U, 0U), {0U, 10240U}, {20480U, 0U}, {20480U, 10240U}, {20480U, 20480U}, {20480U, 30720U}})
+    BOOST_TEST_CONTEXT(original << " -> " << size)
+    {
+        TemporaryContainer temporary;
+        stringbuf buffer(string(original, 'x'));
+        auto container = Container::createPtr(temporary.name());
+        container->addDataFile(make_unique<istream>(&buffer), "data.txt", "text/plain");
+        buffer.str(string(size, 'x'));
+        if(size == original)
+            BOOST_CHECK_NO_THROW(container->save());
+        else
+            BOOST_CHECK_EXCEPTION(container->save(), Exception,
+                [](const Exception &e) { return exceptionContains(e, "Failed to read data file 'data.txt'"); });
+    }
+}
+
 BOOST_AUTO_TEST_CASE(rejectsOversizedContainer)
 {
-    SyntheticZip zip(3, 800U*1024*1024, 800U*1024*1024);
-    BOOST_CHECK_EXCEPTION(Container::openPtr(zip.name()), Exception, isDecompressionLimit);
+    test::Fixture zip(appendEntries({}, 3));
+    declareEntrySizes(zip, 800U*1024*1024);
+    BOOST_CHECK_EXCEPTION(Container::openPtr(zip.save()), Exception, isDecompressionLimit);
 }
 
 BOOST_AUTO_TEST_CASE(rejectsTooManyEntries)
 {
-    SyntheticZip zip(2001, 0, 0);
-    BOOST_CHECK_EXCEPTION(Container::openPtr(zip.name()), Exception, isEntryCountLimit);
+    test::Fixture zip(appendEntries({}, 2001));
+    BOOST_CHECK_EXCEPTION(Container::openPtr(zip.save()), Exception, isEntryCountLimit);
 }
 
 BOOST_AUTO_TEST_CASE(rejectsTooManyDataFilesOnOpen)
 {
-    SyntheticZip zip(1003, 0, 0, true); // 1001 data files, mimetype and manifest
-    BOOST_CHECK_EXCEPTION(Container::openPtr(zip.name()), Exception, isDataFileCountLimit);
+    constexpr size_t count = 1001;
+    string manifest = R"(<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">)"
+        R"(<manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.etsi.asic-e+zip"/>)";
+    for(size_t i = 0; i < count; ++i)
+        manifest += "<manifest:file-entry manifest:full-path=\"entry-" + to_string(i) + "\" manifest:media-type=\"text/plain\"/>";
+    manifest += "</manifest:manifest>";
+    test::Fixture zip(appendEntries({{"mimetype", ASiCE::TYPE}, {"META-INF/manifest.xml", manifest}}, count));
+    BOOST_CHECK_EXCEPTION(Container::openPtr(zip.save()), Exception, isDataFileCountLimit);
 }
 
 BOOST_AUTO_TEST_CASE(reopensMaximumDataFileCountWithSignatures)
@@ -1338,6 +1332,21 @@ BOOST_AUTO_TEST_CASE(reopensMaximumDataFileCountWithSignatures)
     BOOST_REQUIRE_EQUAL(reopened->signatures().size(), 3U);
 }
 
+BOOST_AUTO_TEST_CASE(rejectsOversizedEntryName)
+{
+    const string path = "libdigidocpp-zip-limit-test.asice";
+    fs::remove(util::File::encodeName(path));
+    auto container = Container::createPtr(path);
+    auto data = make_unique<stringstream>("data");
+    const string oversized(size_t(numeric_limits<uint16_t>::max()) + 1, 'a');
+    container->addDataFile(std::move(data), oversized, "text/plain");
+
+    BOOST_CHECK_THROW(container->save(), Exception);
+    BOOST_CHECK_THROW(ZipSerialize::open(path), Exception);
+    container.reset();
+    fs::remove(util::File::encodeName(path));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(FileUtilSuite)
@@ -1357,6 +1366,15 @@ BOOST_AUTO_TEST_CASE(ToUriPathEscapesSingleDigitBytes)
 
     BOOST_CHECK_EQUAL(uriPath, "file%0A%09.txt");
     BOOST_CHECK_EQUAL(util::File::fromUriPath(uriPath), fileName);
+}
+
+BOOST_AUTO_TEST_CASE(DirectoryReturnsViewIntoPath)
+{
+    const string path = "folder/file.txt";
+    const string_view directory = util::File::directory(path);
+
+    BOOST_CHECK(directory == "folder");
+    BOOST_CHECK_EQUAL(directory.data(), path.data());
 }
 
 BOOST_AUTO_TEST_CASE(FromUriPathConvertsAsciiEncodingToCharacters)
@@ -1453,12 +1471,8 @@ BOOST_AUTO_TEST_CASE(siva_data_file_limit_is_checked_before_online_validation)
 
     for(size_t count: {1000U, 1001U})
     {
-        vector<test::Entry> entries{{"mimetype", ASiCE::TYPE},
-            {"META-INF/signature.p7s", "signature"}, {"META-INF/", ""}, {"folder/", ""}};
-        entries.reserve(entries.size() + count);
-        for(size_t i = 0; i < count; ++i)
-            entries.push_back({"file-" + to_string(i), "data"});
-        test::Fixture zip{span<const test::Entry>(entries)};
+        test::Fixture zip(appendEntries({{"mimetype", ASiCE::TYPE},
+            {"META-INF/signature.p7s", "signature"}, {"META-INF/", ""}, {"folder/", ""}}, count));
         fs::remove(zip.path);
         zip.path += ".asice";
         if(count > 1000)
@@ -1697,7 +1711,7 @@ BOOST_AUTO_TEST_CASE(adoc_ocsp_requires_trusted_time_stamped_signature)
 
     // ADoc built from tsl.asice without revocation values, so opening it may request OCSP
     constexpr string_view ADOC = "application/vnd.lt.archyvai.adoc-2008";
-    ZipSerialize original("tsl.asice", false);
+    auto original = ZipSerialize::open("tsl.asice");
     const string signatures = original.read("META-INF/signatures0.xml");
     const string data = original.read("test.txt");
     string manifest = original.read("META-INF/manifest.xml");
@@ -1724,11 +1738,12 @@ BOOST_AUTO_TEST_CASE(adoc_ocsp_requires_trusted_time_stamped_signature)
         fs::remove(temporary.path);
         temporary.path += ".adoc";
         {
-            ZipSerialize zip(temporary.name(), true);
+            auto zip = ZipSerialize::create(temporary.name());
             zip.addFile("mimetype", {}, false)(ADOC);
             zip.addFile("test.txt", {})(data);
             zip.addFile("META-INF/manifest.xml", {})(manifest);
             zip.addFile("META-INF/signatures0.xml", {})(signature);
+            zip.finish();
         }
         const int before = connections;
         auto d = Container::openPtr(temporary.name());
@@ -1995,7 +2010,7 @@ BOOST_AUTO_TEST_CASE(ArchiveManifestChain)
         Case{"empty URI", {{{root, tst1, {}, {"", "1"}}}}},
     };
 
-    ZipSerialize original("test.asics", false);
+    auto original = ZipSerialize::open("test.asics");
     const string data = original.read("test1.txt");
     const string timestamp = original.read(tst);
     for(size_t i = 0; i < cases.size(); ++i)
@@ -2006,7 +2021,7 @@ BOOST_AUTO_TEST_CASE(ArchiveManifestChain)
         fs::remove(temporary.path);
         temporary.path += ".asics";
         {
-            ZipSerialize zip(temporary.name(), true);
+            auto zip = ZipSerialize::create(temporary.name());
             zip.addFile("mimetype", {}, false)(ASiCS::TYPE);
             zip.addFile("test1.txt", {})(data);
             for(string_view name: {tst, tst1, tst2})
@@ -2038,6 +2053,7 @@ BOOST_AUTO_TEST_CASE(ArchiveManifestChain)
                 xml.append("</asic:ASiCManifest>");
                 zip.addFile(m.name, {})(xml);
             }
+            zip.finish();
         }
         if(c.error.empty())
         {
@@ -2053,7 +2069,7 @@ BOOST_AUTO_TEST_CASE(ArchiveManifestChain)
 
 BOOST_AUTO_TEST_CASE(ArchiveManifestTimeStampWithAnyRootMimeType)
 {
-    ZipSerialize original("test.asics", false);
+    auto original = ZipSerialize::open("test.asics");
     const string data = original.read("test1.txt");
     const string timestamp = original.read("META-INF/timestamp.tst");
     auto ref = [](string_view uri, string_view mime, string_view digest, string_view rootfile = {}) {
@@ -2085,7 +2101,7 @@ BOOST_AUTO_TEST_CASE(ArchiveManifestTimeStampWithAnyRootMimeType)
         fs::remove(temporary.path);
         temporary.path += ".asics";
         {
-            ZipSerialize zip(temporary.name(), true);
+            auto zip = ZipSerialize::create(temporary.name());
             zip.addFile("mimetype", {}, false)(ASiCS::TYPE);
             zip.addFile("test1.txt", {})(data);
             for(string_view name: {"META-INF/timestamp.tst", "META-INF/timestamp001.tst", "META-INF/timestamp002.tst"})
@@ -2093,6 +2109,7 @@ BOOST_AUTO_TEST_CASE(ArchiveManifestTimeStampWithAnyRootMimeType)
             zip.addFile("META-INF/ASiCArchiveManifest001.xml", {})(older);
             zip.addFile("META-INF/ASiCArchiveManifest.xml", {})(manifest("META-INF/timestamp002.tst",
                 ref("META-INF/ASiCArchiveManifest001.xml", mime, "AA==", "true")));
+            zip.finish();
         }
         auto d = Container::openPtr(temporary.name());
         BOOST_REQUIRE_EQUAL(d->signatures().size(), 1U);
@@ -2402,6 +2419,12 @@ BOOST_AUTO_TEST_SUITE_END()
 
 
 BOOST_AUTO_TEST_SUITE(XMLTestSuite)
+BOOST_AUTO_TEST_CASE(base64ToByteBuffer)
+{
+    const vector<std::byte> expected{std::byte{0}, std::byte{0xff}};
+    BOOST_CHECK(from_base64<vector<std::byte>>("AP8=") == expected);
+}
+
 BOOST_AUTO_TEST_CASE(XMLTextValidation)
 {
     const auto invalidCharacter = util::validateXMLText(string{"A\x1B" "B", 3});

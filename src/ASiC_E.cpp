@@ -39,7 +39,7 @@ ASiC_E::ASiC_E(const string &path, bool create) try
 {
     if(create)
         return;
-    ZipSerialize z(path, false);
+    ZipSerialize z = ZipSerialize::open(path);
     if(z.list().front() != "mimetype")
         THROW("required mimetype not found");
     string mimetype = z.mimetype();

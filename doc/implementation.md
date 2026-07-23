@@ -21,9 +21,13 @@ container, for filesystem files and streams whose size can be determined by seek
 Adding a file that would take the combined known data-file sizes above 2032 MiB is
 also rejected, reserving 16 MiB of the reader's 2 GiB allowance for `mimetype`,
 manifests, and signatures. Non-seekable streams are not measured when added.
-These add-time checks do not monitor later changes to the source or guarantee
-that metadata fits within the reserve; the reader applies its 2 GiB limit to
-all entries, including metadata.
+Signing and saving compare the number of bytes read with the size known when
+adding, and fail if they differ. Files up to 500 MiB are copied into memory when
+added, so later changes to them are neither detected nor used. Larger files and
+caller-provided streams are read from the source each time, so a changed size is
+detected, but changed content of the same size is not. The add-time checks do
+not guarantee that metadata fits within the reserve; the reader applies its
+2 GiB limit to all entries, including metadata.
 
 In-memory reads of ZIP metadata entries, such as manifests and signature XML,
 have a 10 MiB limit per entry. Data-file extraction uses separate limits and
@@ -168,6 +172,22 @@ content is not used to select the container type.
 These are library acceptance rules. Archives tolerated by the previous
 minizip-based reader can now be rejected for inconsistent metadata or
 unsupported layouts.
+
+### ZIP container writing {#zip-writing}
+
+The internal writer streams stored or DEFLATE-compressed entries to a new
+archive. Entry sizes and CRC values are patched into their local headers when
+each entry is closed. Saving explicitly finalizes the central directory and
+closes the file so write failures reach the caller. If saving fails before that,
+the file is left without a central directory and cannot be opened as a
+container.
+
+ZIP modification times cover the years 1980 to 2107. Times outside that range
+are stored as the nearest supported time.
+
+ZIP64 output is unsupported: entries and the archive must remain below 4 GiB,
+the entry count is limited to 65,534, and each entry name, entry comment and
+archive comment is limited to 65,535 bytes.
 
 ## Certificate validation behavior {#cert-notes}
 
@@ -345,11 +365,8 @@ Libdigidocpp library depends on the software libraries listed below.
 - libxml2 (required) – Used for validating the documents according to XML
   Schema, reading and writing XML.
 - xmlsec (required) – Used for handling signature related components.
-- ZLIB (required) – Used when compressing and extracting ASiC files in ZIP
-  format.
-- Minizip (bundled) – Used when writing ZIP containers for ASiC files. The
-  bundled source is always used, so every build writes the same ZIP layout.
-  Reading uses the library's internal ZIP reader with ZLIB for decompression.
+- ZLIB (required) – Used by the internal ZIP reader and writer to decompress
+  and compress ASiC entries.
 - PKCS11 (optional) – Used for searching for default PKCS#11 driver in the
   system so that its path could be registered in configuration entries.
 - Doxygen (optional) – Used for generating API documentation from source code.

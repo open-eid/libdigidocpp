@@ -14,7 +14,6 @@
 #include "text.h"
 
 #include <zlib.h>
-#include <minizip/zip.h>
 
 #include <algorithm>
 #include <array>
@@ -25,12 +24,13 @@
 #include <system_error>
 #include <type_traits>
 #include <unordered_set>
+#include <utility>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <minizip/iowin32.h>
+#include <windows.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -60,34 +60,24 @@ constexpr size_t DESCRIPTOR_SIZE = 12;
 constexpr size_t DESCRIPTOR64_SIZE = 20;
 constexpr size_t MAX_ZIP_ENTRIES = 2000;
 
-string lastErrorReason()
-{
-#ifdef _WIN32
-    const auto error = int(GetLastError());
-    return error ? ": " + system_category().message(error) : string();
-#else
-    const auto error = errno;
-    return error ? ": " + generic_category().message(error) : string();
-#endif
-}
-
 struct FileHandle
 {
-    explicit FileHandle(string_view path);
+    explicit FileHandle(string_view path, bool create = false);
     ~FileHandle() noexcept { close(); }
     DISABLE_COPY(FileHandle);
 
-    void close() noexcept
+    bool close() noexcept
     {
 #ifdef _WIN32
-        if(value != INVALID_HANDLE_VALUE)
-            CloseHandle(value);
+        const HANDLE handle = exchange(value, INVALID_HANDLE_VALUE);
+        return handle == INVALID_HANDLE_VALUE || CloseHandle(handle);
 #else
-        if(value >= 0)
-            ::close(value);
+        const int fd = exchange(value, -1);
+        return fd < 0 || ::close(fd) == 0 || errno == EINTR;
 #endif
     }
     void readAt(uint64_t offset, span<uint8_t> bytes) const;
+    void writeAt(uint64_t offset, span<const uint8_t> bytes) const;
 
 #ifdef _WIN32
     HANDLE value;
@@ -97,18 +87,22 @@ struct FileHandle
     uint64_t size = 0;
 };
 
-FileHandle::FileHandle(string_view path)
+FileHandle::FileHandle(string_view path, bool create)
 #ifdef _WIN32
-    : value(CreateFileW(util::File::encodeName(path).c_str(), GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr))
+    : value(CreateFileW(util::File::encodeName(path).c_str(), create ? GENERIC_WRITE | GENERIC_READ : GENERIC_READ,
+        create ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+        create ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr))
 {
     if(value == INVALID_HANDLE_VALUE)
-        THROW("Failed to open ZIP file '%.*s'%s", STR_VIEW_FMT(path), lastErrorReason().c_str());
+        THROW("Failed to %s ZIP file '%.*s': %s", create ? "create" : "open", STR_VIEW_FMT(path),
+            system_category().message(int(GetLastError())).c_str());
 #else
-    : value(::open(util::File::encodeName(path).c_str(), O_RDONLY | O_CLOEXEC))
+    : value(::open(util::File::encodeName(path).c_str(),
+        (create ? O_WRONLY | O_CREAT | O_TRUNC : O_RDONLY) | O_CLOEXEC, 0666))
 {
     if(value < 0)
-        THROW("Failed to open ZIP file '%.*s'%s", STR_VIEW_FMT(path), lastErrorReason().c_str());
+        THROW("Failed to %s ZIP file '%.*s': %s", create ? "create" : "open", STR_VIEW_FMT(path),
+            generic_category().message(errno).c_str());
 #endif
     try {
 #ifdef _WIN32
@@ -155,9 +149,75 @@ void FileHandle::readAt(uint64_t offset, span<uint8_t> bytes) const
     }
 }
 
+void FileHandle::writeAt(uint64_t offset, span<const uint8_t> bytes) const
+{
+    while(!bytes.empty())
+    {
+        const auto request = min<size_t>(bytes.size(), 1U << 30);
+#ifdef _WIN32
+        OVERLAPPED position{
+            .Offset = DWORD(offset),
+            .OffsetHigh = DWORD(offset >> 32)
+        };
+        DWORD count = 0;
+        if(!WriteFile(value, bytes.data(), DWORD(request), &count, &position) || count == 0)
+            THROW("Failed to write to ZIP file.");
+#else
+        const auto count = ::pwrite(value, bytes.data(), request, off_t(offset));
+        if(count < 0 && errno == EINTR)
+            continue;
+        if(count <= 0)
+            THROW("Failed to write to ZIP file.");
+#endif
+        offset += uint64_t(count);
+        bytes = bytes.subspan(size_t(count));
+    }
+}
+
+void timeToDos(time_t t, uint16_t &dosDate, uint16_t &dosTime)
+{
+    tm g = util::date::gmtime(t);
+    if(g.tm_year < 80) // ZIP epoch is 1980-01-01
+    {
+        dosDate = (1 << 5) | 1;
+        dosTime = 0;
+        return;
+    }
+    if(g.tm_year > 207) // The 7-bit year ends at 2107
+    {
+        dosDate = (127 << 9) | (12 << 5) | 31;
+        dosTime = (23 << 11) | (59 << 5) | 29;
+        return;
+    }
+    dosDate = uint16_t(((g.tm_year - 80) << 9) | ((g.tm_mon + 1) << 5) | g.tm_mday);
+    dosTime = uint16_t((g.tm_hour << 11) | (g.tm_min << 5) | (g.tm_sec / 2));
+}
+
+time_t dosToTime(uint16_t dosDate, uint16_t dosTime)
+{
+    tm time {
+        .tm_sec = (dosTime & 0x1F) * 2,
+        .tm_min = (dosTime >> 5) & 0x3F,
+        .tm_hour = (dosTime >> 11) & 0x1F,
+        .tm_mday = dosDate & 0x1F,
+        .tm_mon = ((dosDate >> 5) & 0x0F) - 1,
+        .tm_year = ((dosDate >> 9) & 0x7F) + 80,
+    };
+    return util::date::mkgmtime(time);
+}
+
 [[noreturn]] void truncatedRecord()
 {
     THROW("Truncated ZIP record");
+}
+
+template<class T>
+constexpr void wr(span<uint8_t> &bytes, T value) noexcept
+{
+    static_assert(is_unsigned_v<T>, "record fields are written from fixed-width unsigned types");
+    for(size_t i = 0; i < sizeof(T); ++i)
+        bytes[i] = uint8_t(value >> (8 * i));
+    bytes = bytes.subspan(sizeof(T));
 }
 
 // The proxy lets the destination type determine the field width.
@@ -240,6 +300,24 @@ struct LocalFileHeader
 
     static uint64_t read(const FileHandle &file, const CentralDirectoryEntry &central, uint64_t end);
 
+    constexpr array<uint8_t, SIZE> encode() const noexcept
+    {
+        array<uint8_t, SIZE> bytes{};
+        span<uint8_t> p = bytes;
+        wr(p, signature);
+        wr(p, versionNeeded);
+        wr(p, flags);
+        wr(p, method);
+        wr(p, dosTime);
+        wr(p, dosDate);
+        wr(p, crc);
+        wr(p, compressed);
+        wr(p, uncompressed);
+        wr(p, nameLength);
+        wr(p, extraLength);
+        return bytes;
+    }
+
     static constexpr LocalFileHeader decode(span<const uint8_t, SIZE> bytes)
     {
         span<const uint8_t> p = bytes;
@@ -306,6 +384,30 @@ struct CentralDirectoryHeader
             THROW("Truncated ZIP central directory entry");
         offset += SIZE;
         return header;
+    }
+
+    constexpr array<uint8_t, SIZE> encode() const noexcept
+    {
+        array<uint8_t, SIZE> bytes{};
+        span<uint8_t> p = bytes;
+        wr(p, signature);
+        wr(p, versionMadeBy);
+        wr(p, versionNeeded);
+        wr(p, flags);
+        wr(p, method);
+        wr(p, dosTime);
+        wr(p, dosDate);
+        wr(p, crc);
+        wr(p, compressed);
+        wr(p, uncompressed);
+        wr(p, nameLength);
+        wr(p, extraLength);
+        wr(p, commentLength);
+        wr(p, diskNumberStart);
+        wr(p, internalAttributes);
+        wr(p, externalAttributes);
+        wr(p, localHeaderOffset);
+        return bytes;
     }
 
     static constexpr CentralDirectoryHeader decode(span<const uint8_t, SIZE> bytes)
@@ -417,6 +519,21 @@ struct EndOfCentralDirectory
     uint32_t centralDirectorySize{};
     uint32_t centralDirectoryOffset{};
     uint16_t commentLength{};
+
+    constexpr array<uint8_t, SIZE> encode() const noexcept
+    {
+        array<uint8_t, SIZE> bytes{};
+        span<uint8_t> p = bytes;
+        wr(p, signature);
+        wr(p, diskNumber);
+        wr(p, centralDirectoryDisk);
+        wr(p, diskEntryCount);
+        wr(p, entryCount);
+        wr(p, centralDirectorySize);
+        wr(p, centralDirectoryOffset);
+        wr(p, commentLength);
+        return bytes;
+    }
 
     static constexpr EndOfCentralDirectory decode(span<const uint8_t, SIZE> bytes)
     {
@@ -584,6 +701,13 @@ struct DataDescriptor
     }
 };
 
+// Each record must end exactly where its SIZE says it does. Evaluating encode()
+// at compile time rejects any write past the buffer, and the marker in the last
+// field catches one missing from encode() or written at the wrong width.
+static_assert(LocalFileHeader{.extraLength = 0xab00}.encode().back() == 0xab);
+static_assert(CentralDirectoryHeader{.localHeaderOffset = 0xab000000}.encode().back() == 0xab);
+static_assert(EndOfCentralDirectory{.commentLength = 0xab00}.encode().back() == 0xab);
+
 // Finds the end record and, when present, the ZIP64 end record.
 CentralDirectory CentralDirectory::read(const FileHandle &file)
 {
@@ -739,7 +863,7 @@ struct ZipSerialize::Reader
 
 struct ZipSerialize::ReadImpl
 {
-    ReadImpl(shared_ptr<Reader> source, const CentralDirectoryEntry &entry): source(std::move(source)), entry(entry) {}
+    ReadImpl(const Reader &source, const CentralDirectoryEntry &entry): source(source), entry(entry) {}
     ~ReadImpl() noexcept { if(stream.state) inflateEnd(&stream); }
     size_t read(void *data, size_t size);
     void verify() const
@@ -747,7 +871,7 @@ struct ZipSerialize::ReadImpl
         if(consumed - stream.avail_in != entry.compressed || produced != entry.uncompressed || crc != entry.crc)
             THROW("ZIP entry size, compression boundary or CRC mismatch for '%s'", entry.name.c_str());
     }
-    shared_ptr<Reader> source;
+    const Reader &source;
     const CentralDirectoryEntry &entry;
     uint64_t consumed = 0, produced = 0;
     uint32_t crc = 0;
@@ -767,7 +891,7 @@ size_t ZipSerialize::ReadImpl::read(void *data, size_t size)
         while(result < size && consumed < entry.compressed)
         {
             const size_t count = size_t(min<uint64_t>(min<size_t>(size - result, input.size()), entry.compressed - consumed));
-            source->file.readAt(entry.dataOffset + consumed, span(output + result, count));
+            source.file.readAt(entry.dataOffset + consumed, span(output + result, count));
             crc = uint32_t(crc32(crc, output + result, uInt(count)));
             result += count;
             consumed += count;
@@ -787,7 +911,7 @@ size_t ZipSerialize::ReadImpl::read(void *data, size_t size)
         if(stream.avail_in == 0 && consumed < entry.compressed)
         {
             const size_t count = size_t(min<uint64_t>(input.size(), entry.compressed - consumed));
-            source->file.readAt(entry.dataOffset + consumed, span(input).first(count));
+            source.file.readAt(entry.dataOffset + consumed, span(input).first(count));
             stream.next_in = input.data();
             stream.avail_in = uInt(count);
             consumed += count;
@@ -814,41 +938,184 @@ size_t ZipSerialize::ReadImpl::read(void *data, size_t size)
     return result;
 }
 
-/**
- * Initializes ZIP file serializer.
- *
- * @param path
- */
-ZipSerialize::ZipSerialize(string_view path, bool create)
-    : d{nullptr, [](void *handle) { return zipClose(handle, appInfo().c_str()); }}
+struct ZipSerialize::Writer
 {
-    zlib_filefunc_def def {};
-#ifdef _WIN32
-    fill_win32_filefunc(&def);
-#else
-    fill_fopen_filefunc(&def);
-#endif
-    if(create)
+    enum class State { Open, Entry, Failed, Finished };
+
+    struct Entry {
+        string name;
+        string comment;
+        CentralDirectoryHeader header;
+    };
+
+    explicit Writer(string_view path): file(path, true) {}
+
+    FileHandle file;
+    State state = State::Open;
+    vector<Entry> entries;
+    uint64_t writeOffset = 0;
+
+    void append(const void *buf, size_t size)
     {
-        DEBUG("ZipSerialize::create(%.*s)", STR_VIEW_FMT(path));
-#ifdef _WIN32
-        SetLastError(ERROR_SUCCESS);
-#else
-        errno = 0;
-#endif
-        d.reset(zipOpen2((const char*)util::File::encodeName(path).c_str(), APPEND_STATUS_CREATE, nullptr, &def));
-        if(!d)
-            THROW("Failed to create ZIP file '%.*s'%s", STR_VIEW_FMT(path), lastErrorReason().c_str());
+        if(size >= U32_MAX - writeOffset)
+            THROW("ZIP64 is not supported: ZIP file exceeds 4 GiB.");
+        file.writeAt(writeOffset, {static_cast<const uint8_t*>(buf), size});
+        writeOffset += size;
     }
-    else
+    template<ByteContainer T>
+    void append(const T &data) { append(data.data(), data.size()); }
+};
+
+struct ZipSerialize::WriteImpl
+{
+    WriteImpl(Writer &z, Writer::Entry &e): zip(z), e(e) {}
+    Writer &zip;
+    Writer::Entry &e;
+    z_stream strm{};
+    array<uint8_t, 65536> out{};
+};
+
+ZipSerialize::ZipSerialize() noexcept = default;
+
+ZipSerialize::ZipSerialize(ZipSerialize &&) noexcept = default;
+
+ZipSerialize::~ZipSerialize() noexcept = default;
+
+ZipSerialize::Write ZipSerialize::addFile(string_view containerPath, const Properties &prop, bool compress) const
+{
+    DEBUG("ZipSerialize::addFile(%.*s)", STR_VIEW_FMT(containerPath));
+    if(!writer)
+        THROW("Zip file is not opened for creation");
+    switch(writer->state)
     {
-        DEBUG("ZipSerialize::open(%.*s)", STR_VIEW_FMT(path));
-        reader = make_shared<Reader>(path);
+    case Writer::State::Finished:
+        THROW("ZIP file has already been finalized");
+    case Writer::State::Entry:
+        THROW("A ZIP entry is still open.");
+    case Writer::State::Failed:
+        THROW("Zip file has an incomplete entry");
+    case Writer::State::Open:
+        break;
+    }
+    if(containerPath.size() > U16_MAX || prop.comment.size() > U16_MAX)
+        THROW("ZIP entry name or comment exceeds 65535 bytes.");
+    if(writer->entries.size() >= size_t(U16_MAX) - 1)
+        THROW("ZIP64 is not supported: entry count exceeds 65534.");
+    if(LocalFileHeader::SIZE + containerPath.size() >= U32_MAX - writer->writeOffset)
+        THROW("ZIP64 is not supported: entry '%.*s' offset exceeds 4 GiB.", STR_VIEW_FMT(containerPath));
+
+    Writer::Entry &entry = writer->entries.emplace_back(Writer::Entry {
+        .name = string(containerPath),
+        .comment = prop.comment,
+        .header = {
+            .method = uint16_t(compress ? Z_DEFLATED : 0),
+            .nameLength = uint16_t(containerPath.size()),
+            .commentLength = uint16_t(prop.comment.size()),
+            .localHeaderOffset = uint32_t(writer->writeOffset),
+        },
+    });
+    unique_ptr<WriteImpl> impl;
+    try {
+        timeToDos(prop.time, entry.header.dosDate, entry.header.dosTime);
+        impl = make_unique<WriteImpl>(*writer, entry);
+    } catch(...) {
+        writer->entries.pop_back();
+        throw;
+    }
+
+    try {
+        writer->state = Writer::State::Entry;
+        // Write the local file header (CRC and sizes are patched by ~Write()).
+        LocalFileHeader lh{
+            .versionNeeded = entry.header.versionNeeded,
+            .flags = entry.header.flags,
+            .method = entry.header.method,
+            .dosTime = entry.header.dosTime,
+            .dosDate = entry.header.dosDate,
+            .nameLength = entry.header.nameLength,
+        };
+        writer->append(lh.encode());
+        writer->append(entry.name);
+        return Write(std::move(impl));
+    } catch(...) {
+        writer->state = Writer::State::Failed;
+        throw;
     }
 }
 
-ZipSerialize::ZipSerialize(ZipSerialize &&) noexcept = default;
-ZipSerialize::~ZipSerialize() noexcept = default;
+/**
+ * Creates a ZIP archive for streaming writing.
+ *
+ * @param path archive path.
+ */
+ZipSerialize ZipSerialize::create(string_view path)
+{
+    DEBUG("ZipSerialize::create(%.*s)", STR_VIEW_FMT(path));
+    ZipSerialize z;
+    z.writer = make_unique<Writer>(path);
+    return z;
+}
+
+void ZipSerialize::finish()
+{
+    if(!writer)
+        THROW("Zip file is not opened for creation");
+    switch(writer->state)
+    {
+    case Writer::State::Finished:
+        return;
+    case Writer::State::Entry:
+        THROW("A ZIP entry is still open.");
+    case Writer::State::Failed:
+        THROW("A ZIP entry was left incomplete.");
+    case Writer::State::Open:
+        break;
+    }
+    writer->state = Writer::State::Failed;
+
+    string appComment = appInfo();
+    if(appComment.size() > U16_MAX)
+        THROW("ZIP file comment exceeds 65535 bytes.");
+
+    const uint64_t cdStart = writer->writeOffset;
+    uint64_t cdSize = 0;
+    for(const auto &e: writer->entries)
+        cdSize += CentralDirectoryHeader::SIZE + e.header.fieldsSize();
+    if(cdSize + EndOfCentralDirectory::SIZE + appComment.size() >= U32_MAX - cdStart)
+        THROW("ZIP64 is not supported: ZIP file exceeds 4 GiB.");
+    for(const auto &e: writer->entries)
+    {
+        writer->append(e.header.encode());
+        writer->append(e.name);
+        writer->append(e.comment);
+    }
+
+    EndOfCentralDirectory eocd {
+        .diskEntryCount = uint16_t(writer->entries.size()),
+        .entryCount = uint16_t(writer->entries.size()),
+        .centralDirectorySize = uint32_t(cdSize),
+        .centralDirectoryOffset = uint32_t(cdStart),
+        .commentLength = uint16_t(appComment.size()),
+    };
+    writer->append(eocd.encode());
+    writer->append(appComment);
+    if(!writer->file.close())
+        THROW("Failed to write to ZIP file.");
+    writer->state = Writer::State::Finished;
+}
+
+/**
+ * Opens a ZIP archive for strict reading.
+ *
+ * @param path archive path.
+ */
+ZipSerialize ZipSerialize::open(string_view path)
+{
+    DEBUG("ZipSerialize::open(%.*s)", STR_VIEW_FMT(path));
+    ZipSerialize z;
+    z.reader = make_unique<Reader>(path);
+    return z;
+}
 
 /**
  * List all files from ZIP file.
@@ -884,40 +1151,7 @@ ZipSerialize::Read ZipSerialize::read(string_view file) const
         THROW("ZIP file is not open for reading");
     DEBUG("ZipSerialize::read(%.*s)", STR_VIEW_FMT(file));
     const auto &entry = reader->find(file);
-    return {make_unique<ReadImpl>(reader, entry), size_t(entry.uncompressed)};
-}
-
-/**
- * Add new file to ZIP container.
- *
- * @param containerPath file path inside ZIP file.
- * @param prop Properties added for file in ZIP file.
- * @param compress File should be compressed in ZIP file.
- * @return Write struct for data input
- * @throws Exception throws exception if there were errors during locating files in zip.
- */
-ZipSerialize::Write ZipSerialize::addFile(string_view containerPath, const Properties &prop, bool compress) const
-{
-    if(!d)
-        THROW("Zip file is not open");
-
-    DEBUG("ZipSerialize::addFile(%.*s)", STR_VIEW_FMT(containerPath));
-    tm time = util::date::gmtime(prop.time);
-    zip_fileinfo info {
-        { time.tm_sec, time.tm_min, time.tm_hour,
-          time.tm_mday, time.tm_mon, time.tm_year },
-        0, 0, 0 };
-
-    // Create new file inside ZIP container.
-    int method = compress ? Z_DEFLATED : Z_NULL;
-    int level = compress ? Z_DEFAULT_COMPRESSION : Z_NO_COMPRESSION;
-    int zipResult = zipOpenNewFileInZip4(d.get(), containerPath.data(),
-        &info, nullptr, 0, nullptr, 0, prop.comment.c_str(), method, level, 0,
-        -MAX_WBITS, DEF_MEM_LEVEL, Z_DEFAULT_STRATEGY, nullptr, 0, 0, FLAG_UTF8);
-    if(zipResult != ZIP_OK)
-        THROW("Failed to create new file inside ZIP container. ZLib error: %d", zipResult);
-
-    return {{d.get(), zipCloseFileInZip}};
+    return {make_unique<ReadImpl>(*reader, entry), size_t(entry.uncompressed)};
 }
 
 /**
@@ -946,15 +1180,7 @@ ZipSerialize::Properties ZipSerialize::properties(string_view file) const
     if(!reader)
         THROW("ZIP file is not open for reading");
     const auto &entry = reader->find(file);
-    tm time {
-        .tm_sec = (entry.dosTime & 0x1F) * 2,
-        .tm_min = (entry.dosTime >> 5) & 0x3F,
-        .tm_hour = (entry.dosTime >> 11) & 0x1F,
-        .tm_mday = entry.dosDate & 0x1F,
-        .tm_mon = ((entry.dosDate >> 5) & 0x0F) - 1,
-        .tm_year = ((entry.dosDate >> 9) & 0x7F) + 80,
-    };
-    Properties prop{string(entry.commentLength, 0), util::date::mkgmtime(time), static_cast<unsigned long>(entry.uncompressed)};
+    Properties prop{string(entry.commentLength, 0), dosToTime(entry.dosDate, entry.dosTime), static_cast<unsigned long>(entry.uncompressed)};
     reader->file.readAt(entry.commentOffset, span(reinterpret_cast<uint8_t*>(prop.comment.data()), prop.comment.size()));
     return prop;
 }
@@ -967,8 +1193,89 @@ size_t ZipSerialize::Read::operator()(void *data, size_t size) const
     return d->read(data, size);
 }
 
-void ZipSerialize::Write::operator()(const void *data, size_t size) const
+ZipSerialize::Write::Write(unique_ptr<WriteImpl> &&impl) noexcept : d(std::move(impl)) {}
+
+ZipSerialize::Write::~Write() noexcept
 {
-    if(auto result = zipWriteInFileInZip(d.get(), data, unsigned(size)); result != ZIP_OK)
-        THROW("Failed to write bytes to current file inside ZIP container. ZLib error: %d", result);
+    if(!d)
+        return;
+    try {
+        if(d->zip.state == Writer::State::Entry)
+        {
+            if(d->e.header.method == Z_DEFLATED && !d->strm.state &&
+               deflateInit2(&d->strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+                THROW("Failed to initialize deflate.");
+            if(d->strm.state)
+            {
+                d->strm.next_in = nullptr;
+                d->strm.avail_in = 0;
+                for(int ret = Z_OK; ret == Z_OK;) {
+                    d->strm.next_out = d->out.data();
+                    d->strm.avail_out = uInt(d->out.size());
+                    ret = deflate(&d->strm, Z_FINISH);
+                    if(ret != Z_OK && ret != Z_STREAM_END)
+                        THROW("Failed to finalize ZIP entry. ZLib error: %d", ret);
+                    if(size_t produced = d->out.size() - d->strm.avail_out; produced > 0)
+                    {
+                        d->zip.append(d->out.data(), produced);
+                        d->e.header.compressed += uint32_t(produced);
+                    }
+                }
+            }
+
+            // Patch the local header now that the CRC and sizes are known.
+            array<uint8_t, 12> patch{};
+            span<uint8_t> p = patch;
+            wr(p, d->e.header.crc);
+            wr(p, d->e.header.compressed);
+            wr(p, d->e.header.uncompressed);
+            d->zip.file.writeAt(d->e.header.localHeaderOffset + 14, patch);
+
+            d->zip.state = Writer::State::Open;
+        }
+    } catch(const Exception &e) {
+        // Never let an exception escape a destructor; mark the container as
+        // failed so that no central directory is written for a partial entry.
+        ERR("Failed to finalize ZIP entry '%s': %s", d->e.name.c_str(), e.msg().c_str());
+        d->zip.state = Writer::State::Failed;
+    } catch(...) {
+        d->zip.state = Writer::State::Failed;
+    }
+    if(d->strm.state)
+        deflateEnd(&d->strm);
+}
+
+void ZipSerialize::Write::operator()(const void *data, size_t size) const try
+{
+    if(!d || size == 0)
+        return;
+    if(size >= U32_MAX - d->e.header.uncompressed)
+        THROW("ZIP64 is not supported: entry '%s' exceeds 4 GiB.", d->e.name.c_str());
+
+    d->e.header.crc = uint32_t(crc32(d->e.header.crc, static_cast<const Bytef*>(data), uInt(size)));
+    d->e.header.uncompressed += uint32_t(size);
+    if(d->e.header.method == 0) // stored
+    {
+        d->zip.append(data, size);
+        d->e.header.compressed += uint32_t(size);
+        return;
+    }
+    if(!d->strm.state && deflateInit2(&d->strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+        THROW("Failed to initialize deflate.");
+    d->strm.next_in = const_cast<Bytef*>(static_cast<const Bytef*>(data));
+    d->strm.avail_in = uInt(size);
+    do {
+        d->strm.next_out = d->out.data();
+        d->strm.avail_out = uInt(d->out.size());
+        if(int ret = deflate(&d->strm, Z_NO_FLUSH); ret != Z_OK)
+            THROW("Failed to deflate ZIP entry. ZLib error: %d", ret);
+        if(size_t produced = d->out.size() - d->strm.avail_out; produced > 0)
+        {
+            d->zip.append(d->out.data(), produced);
+            d->e.header.compressed += uint32_t(produced);
+        }
+    } while(d->strm.avail_out == 0);
+} catch(...) {
+    d->zip.state = Writer::State::Failed;
+    throw;
 }

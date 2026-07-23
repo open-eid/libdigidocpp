@@ -36,7 +36,7 @@ using namespace std;
  *
  * @param method method uri for calculating digest.
  * @return returns calculated digest value.
- * @throws Exception throws exception if the file does not exist or digest calculation fails.
+ * @throws Exception throws exception if the file does not exist, cannot be read completely or digest calculation fails.
  */
 /**
  * @fn digidoc::DataFile::id
@@ -76,8 +76,8 @@ struct DataFilePrivate::Private {
     optional<unsigned long> size;
 };
 
-DataFilePrivate::DataFilePrivate(unique_ptr<istream> &&is, string filename, string mediatype, string id)
-    : d(make_unique<Private>())
+DataFilePrivate::DataFilePrivate(unique_ptr<istream> &&is, string filename, string mediatype, string id, optional<unsigned long> size)
+    : d(make_unique<Private>(size))
     , m_is(std::move(is))
     , m_id(std::move(id))
     , m_filename(std::move(filename))
@@ -144,11 +144,31 @@ DataFilePrivate::~DataFilePrivate() noexcept
     }
 }
 
+void DataFilePrivate::read(const function<void(const char *data, size_t size)> &callback) const
+{
+    const auto expected = fileSize();
+    m_is->clear();
+    if(!m_is->seekg(0))
+        THROW("Failed to read data file '%s'.", m_filename.c_str());
+    array<char,10240> buf{};
+    uint64_t total = 0;
+    while(*m_is)
+    {
+        m_is->read(buf.data(), buf.size());
+        if(auto size = m_is->gcount(); size > 0)
+        {
+            callback(buf.data(), size_t(size));
+            total += uint64_t(size);
+        }
+    }
+    // libc++ reports file read errors as end of file, so also compare the size when it is known.
+    if(m_is->bad() || (d->size.has_value() && total != expected))
+        THROW("Failed to read data file '%s'.", m_filename.c_str());
+}
+
 void DataFilePrivate::digest(const Digest &digest) const
 {
-    m_is->clear();
-    m_is->seekg(0);
-    digest.update(*m_is);
+    read([&digest](const char *data, size_t size) { digest.update(reinterpret_cast<const unsigned char*>(data), size); });
 }
 
 vector<unsigned char> DataFilePrivate::calcDigest(const string &method) const
@@ -165,7 +185,9 @@ unsigned long DataFilePrivate::fileSize() const
     m_is->clear();
     m_is->seekg(0, istream::end);
     istream::pos_type pos = m_is->tellg();
-    d->size.emplace(pos < 0 ? 0 : (unsigned long)pos);
+    if(pos < 0)
+        return 0;
+    d->size.emplace((unsigned long)pos);
     return d->size.value();
 }
 

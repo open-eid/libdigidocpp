@@ -11,7 +11,6 @@
 #include "util/text.h"
 #include "util/log.h"
 
-#include <array>
 #include <ctime>
 #include <fstream>
 #include <map>
@@ -128,7 +127,7 @@ void ASiContainer::addDataFile(const string &path, const string &mediaType)
         is = std::move(data);
     }
     d->properties[string(fileName)] = { appInfo(), File::modifiedTime(path), static_cast<unsigned long>(size) };
-    d->documents.push_back(new DataFilePrivate(std::move(is), string(fileName), mediaType));
+    d->documents.push_back(new DataFilePrivate(std::move(is), string(fileName), mediaType, {}, static_cast<unsigned long>(size)));
 }
 
 void ASiContainer::addDataFile(unique_ptr<istream> is, const string &fileName, const string &mediaType)
@@ -138,7 +137,10 @@ void ASiContainer::addDataFile(unique_ptr<istream> is, const string &fileName, c
     addDataFileChecks(fileName, mediaType);
     const auto size = is->rdbuf()->pubseekoff(0, ios::end, ios::in);
     addDataFileSizeChecks(fileName, size < 0 ? 0 : uint64_t(size));
-    d->documents.push_back(new DataFilePrivate(std::move(is), fileName, mediaType));
+    optional<unsigned long> knownSize;
+    if(size >= 0)
+        knownSize = static_cast<unsigned long>(size);
+    d->documents.push_back(new DataFilePrivate(std::move(is), fileName, mediaType, {}, knownSize));
 }
 
 void ASiContainer::validateDataFileName(string_view fileName)
@@ -269,25 +271,17 @@ void ASiContainer::save(const string &path)
     canSave();
     if(!path.empty())
         d->path = path;
-    ZipSerialize s(d->path, true);
+    ZipSerialize s = ZipSerialize::create(d->path);
     s.addFile("mimetype", zproperty("mimetype"), false)(mediaType());
 
-    array<char,10240> buf{};
     for(const DataFile *file: d->documents)
     {
         auto f = s.addFile(file->fileName(), zproperty(file->fileName()));
-        const auto &is = static_cast<const DataFilePrivate*>(file)->m_is;
-        is->clear();
-        is->seekg(0);
-        while(*is)
-        {
-            is->read(buf.data(), buf.size());
-            if(auto size = is->gcount(); size > 0)
-                f(buf.data(), size_t(size));
-        }
+        static_cast<const DataFilePrivate*>(file)->read([&f](const char *data, size_t size) { f(data, size); });
     }
 
     save(s);
+    s.finish();
 }
 
 string ASiContainer::path() const

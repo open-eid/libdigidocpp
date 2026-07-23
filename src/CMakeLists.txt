@@ -5,11 +5,6 @@ set(CMAKE_POSITION_INDEPENDENT_CODE YES)
 set_env(BUILD_NUMBER 0)
 set(VERSION ${PROJECT_VERSION}.${BUILD_NUMBER})
 
-add_library(minizip STATIC minizip/zip.c minizip/ioapi.c $<$<PLATFORM_ID:Windows>:minizip/iowin32.c>)
-target_compile_options(minizip PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wno-unused-parameter -Wno-unused-value>)
-target_compile_definitions(minizip PRIVATE NOUNCRYPT NOCRYPT $<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN UNICODE>)
-target_link_libraries(minizip ZLIB::ZLIB)
-
 configure_file( libdigidocpp.pc.cmake libdigidocpp.pc @ONLY )
 configure_file(${PROJECT_SOURCE_DIR}/etc/digidocpp.conf.cmake digidocpp.conf)
 
@@ -153,7 +148,7 @@ target_include_directories(digidocpp PUBLIC
     $<INSTALL_INTERFACE:include>
     PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
 )
-target_link_libraries(digidocpp PRIVATE ${CMAKE_DL_LIBS} minizip digidocpp_tsl)
+target_link_libraries(digidocpp PRIVATE ${CMAKE_DL_LIBS} ZLIB::ZLIB digidocpp_tsl)
 
 if( BUILD_TOOLS )
     add_executable(digidoc-tool digidoc-tool.cpp)
@@ -260,7 +255,7 @@ if(SWIG_FOUND)
 endif()
 
 if(NOT BUILD_SHARED_LIBS)
-    set(STATIC_TARGETS minizip digidocpp_tsl digidocpp_util)
+    set(STATIC_TARGETS digidocpp_tsl digidocpp_util)
     target_compile_definitions(digidocpp PUBLIC digidocpp_STATIC)
 endif()
 

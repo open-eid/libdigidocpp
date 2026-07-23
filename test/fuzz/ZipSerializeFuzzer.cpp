@@ -43,7 +43,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     try
     {
-        ZipSerialize zip(util::File::decodeName(temp.path), false);
+        auto zip = ZipSerialize::open(util::File::decodeName(temp.path));
         std::array<char, 65536> buffer{};
         for(std::string_view name: zip.list())
         {

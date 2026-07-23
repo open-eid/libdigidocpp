@@ -507,7 +507,6 @@ jobs:
       with:
         patterns: |
           -src/json.hpp
-          -src/minizip/*
           -test/**:cpp/short-global-name
           -**:cpp/poorly-documented-function
           -**:cpp/loop-variable-changed

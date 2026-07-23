@@ -7,6 +7,7 @@
 
 #include <filesystem>
 #include <cstdint>
+#include <functional>
 #include <istream>
 #include <memory>
 #include <optional>
@@ -27,7 +28,8 @@ class ZipSerialize;
 class DataFilePrivate final: public DataFile
 {
 public:
-    DataFilePrivate(std::unique_ptr<std::istream> &&is, std::string filename, std::string mediatype, std::string id = {});
+    DataFilePrivate(std::unique_ptr<std::istream> &&is, std::string filename, std::string mediatype, std::string id = {},
+        std::optional<unsigned long> size = {});
     DataFilePrivate(const ZipSerialize &z, std::string filename, std::string mediatype);
     ~DataFilePrivate() noexcept final;
 
@@ -36,6 +38,7 @@ public:
     unsigned long fileSize() const final;
     std::string mediaType() const final { return m_mediatype; }
 
+    void read(const std::function<void(const char *data, size_t size)> &callback) const;
     void digest(const Digest &method) const;
     std::vector<unsigned char> calcDigest(const std::string &method) const final;
     void saveAs(std::ostream &os) const final;
