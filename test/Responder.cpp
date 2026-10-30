@@ -5,6 +5,7 @@
 
 #include <openssl/crypto.h>
 #include <openssl/err.h>
+#include <openssl/rsa.h>
 #include <openssl/x509.h>
 
 #ifdef _WIN32
@@ -49,6 +50,8 @@ namespace
  *
  * The OCSP service reports certificates issued by an addIssuer() CA as good,
  * unless setStatus() says otherwise, and all other certificates as unknown.
+ * It also accepts the absolute URLs of proxy requests, so port() can serve as
+ * an HTTP proxy for the URLs in the test certificates.
  */
 Responder::Responder(KeyPair tsaKeys, KeyPair ocspKeys)
     : ctx(TS_RESP_CTX_new())
@@ -92,8 +95,9 @@ Responder::Responder(KeyPair tsaKeys, KeyPair ocspKeys)
         fail("Failed to start the responder");
     }
     char *port = BIO_ADDR_service_string(address.get(), 1);
-    string base = "http://127.0.0.1:" + string(port ? port : "");
+    portNumber = port ? port : "";
     OPENSSL_free(port);
+    string base = "http://127.0.0.1:" + portNumber;
     tsa = base + "/tsa";
     ocsp = base + "/ocsp";
     thread = std::thread(&Responder::run, this);
@@ -136,6 +140,35 @@ void Responder::setStatus(X509 *cert, int status)
         throw runtime_error("Responder::setStatus: the issuer has not been added");
     X509_up_ref(cert);
     statuses.push_back({make_unique_ptr<X509_free>(cert), issuer->get(), status});
+}
+
+/**
+ * Signs the following OCSP responses with @a signer instead of the constructor's
+ * OCSP responder key. Without @a embedCert the responses do not contain the
+ * signer certificate, so the client must find it elsewhere. With @a pss an RSA
+ * key signs with RSASSA-PSS padding.
+ */
+void Responder::setOCSPSigner(KeyPair signer, bool embedCert, bool pss)
+{
+    lock_guard lock(mutex);
+    ocspSigner = std::move(signer);
+    ocspSignFlags = embedCert ? 0 : OCSP_NOCERTS;
+    ocspPSS = pss;
+}
+
+/**
+ * Adds a good status for @a cert, issued by @a issuer, to every following OCSP
+ * response, whatever the request asks for. Null pointers remove it.
+ */
+void Responder::setExtraStatus(X509 *cert, X509 *issuer)
+{
+    if(cert)
+        X509_up_ref(cert);
+    if(issuer)
+        X509_up_ref(issuer);
+    lock_guard lock(mutex);
+    extraCert = make_unique_ptr<X509_free>(cert);
+    extraIssuer = make_unique_ptr<X509_free>(issuer);
 }
 
 void Responder::run()
@@ -187,9 +220,15 @@ void Responder::handle(int client)
     array<char, 1024> line {};
     if(BIO_gets(bio.get(), line.data(), int(line.size())) <= 0)
         return;
-    string_view requestLine = line.data();
-    bool isTSA = requestLine.starts_with("POST /tsa ");
-    bool isOCSP = requestLine.starts_with("POST /ocsp ");
+    string_view target = line.data();
+    bool isPost = target.starts_with("POST ");
+    if(isPost)
+        target.remove_prefix(5);
+    // Requests through a proxy carry the absolute URL (RFC 9112 section 3.2.2).
+    if(target.starts_with("http://"))
+        target.remove_prefix(min(target.find('/', 7), target.size()));
+    bool isTSA = isPost && target.starts_with("/tsa ");
+    bool isOCSP = isPost && target.starts_with("/ocsp ");
     do
     {
         if(BIO_gets(bio.get(), line.data(), int(line.size())) <= 0)
@@ -272,8 +311,19 @@ unique_free_d<OCSP_RESPONSE_free> Responder::ocspResponse(BIO *bio)
                 status == V_OCSP_CERTSTATUS_REVOKED ? revocationTime.get() : nullptr, thisUpdate.get(), nullptr))
             return make_unique_ptr<OCSP_RESPONSE_free>(nullptr);
     }
-    if(OCSP_copy_nonce(basic.get(), req.get()) <= 0 ||
-        OCSP_basic_sign(basic.get(), ocspSigner.cert.get(), ocspSigner.key.get(), EVP_sha256(), nullptr, 0) != 1)
+    if(extraCert)
+    {
+        auto id = make_unique_ptr<OCSP_CERTID_free>(OCSP_cert_to_id(nullptr, extraCert.get(), extraIssuer.get()));
+        if(!id || !OCSP_basic_add1_status(basic.get(), id.get(), V_OCSP_CERTSTATUS_GOOD, 0, nullptr, thisUpdate.get(), nullptr))
+            return make_unique_ptr<OCSP_RESPONSE_free>(nullptr);
+    }
+    auto mdctx = make_unique_ptr<EVP_MD_CTX_free>(EVP_MD_CTX_new());
+    EVP_PKEY_CTX *pctx {};
+    if(OCSP_copy_nonce(basic.get(), req.get()) <= 0 || !mdctx ||
+        EVP_DigestSignInit(mdctx.get(), &pctx, EVP_sha256(), nullptr, ocspSigner.key.get()) != 1 ||
+        (ocspPSS && (EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) <= 0 ||
+            EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, RSA_PSS_SALTLEN_DIGEST) <= 0)) ||
+        OCSP_basic_sign_ctx(basic.get(), ocspSigner.cert.get(), mdctx.get(), nullptr, ocspSignFlags) != 1)
         return make_unique_ptr<OCSP_RESPONSE_free>(nullptr);
     return make_unique_ptr<OCSP_RESPONSE_free>(OCSP_response_create(OCSP_RESPONSE_STATUS_SUCCESSFUL, basic.get()));
 }

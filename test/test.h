@@ -85,6 +85,8 @@ struct TestConfig: public ConfCurrent
     }
     string TSUrl() const override { return tsaUrl; }
     string ocsp(const string &issuer) const override { return ocspUrl.empty() ? ConfCurrent::ocsp(issuer) : ocspUrl; }
+    string proxyHost() const override { return localProxyPort.empty() ? ConfCurrent::proxyHost() : "127.0.0.1"; }
+    string proxyPort() const override { return localProxyPort.empty() ? ConfCurrent::proxyPort() : localProxyPort; }
     bool TSLAutoUpdate() const override { return false; }
     string TSLCache() const override { return path; }
     bool TSLOnlineDigest() const override { return false; }
@@ -95,6 +97,7 @@ struct TestConfig: public ConfCurrent
     string path;
     inline static string tsaUrl;
     inline static string ocspUrl;
+    inline static string localProxyPort;
 };
 DIGIDOCPP_WARNING_POP
 

@@ -31,5 +31,9 @@ openssl req -out signerEC.req -new -newkey ec:<(openssl ecparam -name secp384r1)
 openssl x509 -req -in signerEC.req -out signerEC.crt -CA inter.crt -CAkey inter.key -CAserial interserial.txt -extfile openssl.conf -extensions v3_usr -days 3650 -sha512
 openssl pkcs12 -export -in signerEC.crt -inkey signerEC.key -out signerEC.p12 -password pass:signerEC
 
+openssl req -out ocsp-delegate.req -new -newkey rsa:2048 -nodes -keyout ocsp-delegate.key -subj "/C=EE/CN=libdigidocpp OCSP delegate"
+openssl x509 -req -in ocsp-delegate.req -out ocsp-delegate.crt -CA inter.crt -CAkey inter.key -CAserial interserial.txt -extfile openssl.conf -extensions v3_ocsp -days 3650 -sha512
+openssl pkcs12 -export -in ocsp-delegate.crt -inkey ocsp-delegate.key -out ocsp-delegate.p12 -password pass:ocsp-delegate
+
 openssl req -out unicode.req -new -newkey ec:<(openssl ecparam -name secp384r1) -nodes -keyout unicode.key -subj "/C=EE/CN=unicodeöäüõ" -utf8
 openssl x509 -req -in unicode.req -out unicode.crt -signkey unicode.key -days 365 -sha512
