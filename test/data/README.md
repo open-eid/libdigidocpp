@@ -31,17 +31,18 @@
 [gencerts.sh](gencerts.sh) creates the general-purpose test certificates and signing keys using
 [openssl.conf](openssl.conf). It requires Bash, `seq`, and the `openssl` command on `PATH`.
 
-| Output         | Purpose                                         | Parent      | PKCS#12 password |
-| -------------- | ----------------------------------------------- | ----------- | ---------------- |
-| `ca.crt`       | RSA-2048 root CA                                | Self-signed |                  |
-| `inter.crt`    | RSA-2048 intermediate CA                        | `ca.crt`    |                  |
-| `ocsp.p12`     | RSA-2048 OCSP responder key and certificate     | `ca.crt`    | `ocsp`           |
-| `tsa.p12`      | RSA-2048 time-stamping unit key and certificate | `ca.crt`    | `tsa`            |
-| `signer1.p12`  | RSA-2048 signing key and certificate            | `inter.crt` | `signer1`        |
-| `signer2.p12`  | RSA-2048 signing key and certificate            | `inter.crt` | `signer2`        |
-| `signer3.p12`  | RSA-2048 signing key and certificate            | `inter.crt` | `signer3`        |
-| `signerEC.p12` | P-384 EC signing key and certificate            | `inter.crt` | `signerEC`       |
-| `unicode.crt`  | P-384 EC certificate with `CN=unicodeöäüõ`      | Self-signed |                  |
+| Output              | Purpose                                         | Parent      | PKCS#12 password |
+| ------------------- | ----------------------------------------------- | ----------- | ---------------- |
+| `ca.crt`            | RSA-2048 root CA                                | Self-signed |                  |
+| `inter.crt`         | RSA-2048 intermediate CA                        | `ca.crt`    |                  |
+| `ocsp.p12`          | RSA-2048 OCSP responder key and certificate     | `ca.crt`    | `ocsp`           |
+| `tsa.p12`           | RSA-2048 time-stamping unit key and certificate | `ca.crt`    | `tsa`            |
+| `signer1.p12`       | RSA-2048 signing key and certificate            | `inter.crt` | `signer1`        |
+| `signer2.p12`       | RSA-2048 signing key and certificate            | `inter.crt` | `signer2`        |
+| `signer3.p12`       | RSA-2048 signing key and certificate            | `inter.crt` | `signer3`        |
+| `signerEC.p12`      | P-384 EC signing key and certificate            | `inter.crt` | `signerEC`       |
+| `ocsp-delegate.p12` | RSA-2048 OCSP responder key and certificate     | `inter.crt` | `ocsp-delegate`  |
+| `unicode.crt`       | P-384 EC certificate with `CN=unicodeöäüõ`      | Self-signed |                  |
 
 The configuration defines the `v3_ca`, `v3_inter`, `v3_ocsp`, `v3_tsa`, and `v3_usr` extension profiles:
 CA constraints, key usages, subject/authority key identifiers, certificate policies, and the
@@ -82,6 +83,26 @@ The cached [EE_T.xml](EE_T.xml) therefore differs from the
 `CN=libdigidocpp OCSP,C=EE` with those certificates, and is re-signed with the `C=EE/CN=Test TSL`
 key. Keep both services when refreshing `EE_T.xml` from upstream, and update them when `tsa.p12` or
 `ocsp.p12` is regenerated.
+
+## OCSP tests
+
+`OCSPTests` requests OCSP responses from the local service in
+`test/Responder.cpp` and checks both ways `OCSP::verifyResponse` trusts a
+responder:
+
+* A responder issued by the signer certificate's CA gets OpenSSL's delegation
+  checks: `ocsp-delegate.p12` is accepted, `signer2.p12` (no OCSP signing EKU)
+  is rejected, and so is `ocsp-delegate.p12` when the response also holds a
+  status for a certificate of another CA (`47101010033.cer`).
+* A responder issued by another CA, like the historical SK responders, skips
+  those checks but must be an OCSP service in the TSL and have the OCSP signing
+  EKU: `ocsp.p12`, listed in `EE_T.xml`, is accepted for `signer1.p12` and
+  `47101010033.cer`, while `ocsp-delegate.p12` and `signer1.p12`, which are not
+  listed, are rejected as responders for `47101010033.cer`.
+
+The `ocsp-delegate.p12` case takes the OCSP URL from the AIA extension of
+`signer1.p12` (`http://demo.sk.ee/ocsp`). The test sets the local service as the
+HTTP proxy, so the request stays on the machine.
 
 ## TSL tests
 

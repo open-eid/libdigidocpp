@@ -10,13 +10,16 @@ add_definitions(
 add_executable(unittests libdigidocpp_boost.cpp Responder.cpp Responder.h ../src/util/ZipSerialize.cpp)
 add_executable(TSLTests TSLTests.cpp)
 add_executable(X509CertStoreTests X509CertStoreTests.cpp ../src/crypto/X509CertStore.cpp)
+add_executable(OCSPTests OCSPTests.cpp Responder.cpp Responder.h ../src/crypto/OCSP.cpp ../src/crypto/X509CertStore.cpp)
 target_link_libraries(unittests digidocpp digidocpp_tsl Boost::unit_test_framework
     $<IF:$<TARGET_EXISTS:PkgConfig::MINIZIP>,PkgConfig::MINIZIP,minizip>)
 target_link_libraries(TSLTests digidocpp digidocpp_tsl Boost::unit_test_framework)
 target_link_libraries(X509CertStoreTests digidocpp digidocpp_tsl Boost::unit_test_framework ${CMAKE_DL_LIBS})
+target_link_libraries(OCSPTests digidocpp digidocpp_tsl Boost::unit_test_framework)
 if(WIN32)
-    set_target_properties(unittests TSLTests X509CertStoreTests PROPERTIES COMPILE_FLAGS "/bigobj")
+    set_target_properties(unittests TSLTests X509CertStoreTests OCSPTests PROPERTIES COMPILE_FLAGS "/bigobj")
     target_link_libraries(unittests ws2_32)
+    target_link_libraries(OCSPTests ws2_32)
 endif()
 add_test(NAME unittests
     COMMAND unittests --build_info=YES --report_level=no -- ${CMAKE_CURRENT_SOURCE_DIR}/data
@@ -24,6 +27,10 @@ add_test(NAME unittests
 )
 add_test(NAME X509CertStoreTests
     COMMAND X509CertStoreTests -- ${CMAKE_CURRENT_SOURCE_DIR}/data
+    WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>
+)
+add_test(NAME OCSPTests
+    COMMAND OCSPTests -- ${CMAKE_CURRENT_SOURCE_DIR}/data
     WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>
 )
 
