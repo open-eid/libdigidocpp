@@ -48,7 +48,6 @@ $wixext = @()
 $target = @("all")
 if($swig) {
   $cmakeext += "-DSWIG_EXECUTABLE=$swig"
-  $wixext += "-d", "swig=$swig"
 }
 if($doxygen) {
   $cmakeext += "-DDOXYGEN_EXECUTABLE=$doxygen"
@@ -61,7 +60,6 @@ if($boost) {
 }
 if($python) {
   $cmakeext += "-DPython3_ROOT_DIR=$python/$platform"
-  $wixext += "-d", "python=1"
 }
 if($vcpkg_installed) {
   $cmakeext += "-DVCPKG_INSTALLED_DIR=$vcpkg_installed_platform"

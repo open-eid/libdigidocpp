@@ -49,12 +49,15 @@
       },
       "installDir": "$env{DEST}",
       "environment": {
-        "DEST": "/Library/libdigidocpp$env{DEST_SUFFIX}"
+        "DEST": "/Library/libdigidocpp",
+        "MACOS_DEPLOYMENT_TARGET": "14.0"
       },
       "cacheVariables": {
         "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64",
-        "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0",
-        "CMAKE_FIND_ROOT_PATH": "$env{DEST}"
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "$env{MACOS_DEPLOYMENT_TARGET}",
+        "CMAKE_FIND_ROOT_PATH": "$env{DEST}",
+        "VCPKG_TARGET_TRIPLET": "arm64-x64-osx",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
       }
     },
     {
@@ -79,8 +82,7 @@
       "inherits": "default",
       "installDir": "$env{DEST}",
       "environment": {
-        "DEST": "${sourceDir}/libdigidocpp$env{DEST_SUFFIX}",
-        "DEST_SUFFIX": ".${presetName}"
+        "DEST": "${sourceDir}/libdigidocpp.${presetName}"
       },
       "cacheVariables": {
         "CMAKE_DISABLE_FIND_PACKAGE_Boost": "YES",
@@ -94,11 +96,14 @@
       "name": "iphoneos",
       "description": "This iphoneos build is only available on macOS",
       "inherits": ["mobile","macos"],
+      "environment": {
+        "IOS_DEPLOYMENT_TARGET": "16.0"
+      },
       "cacheVariables": {
         "CMAKE_SYSTEM_NAME": "iOS",
         "CMAKE_OSX_ARCHITECTURES": "arm64",
         "CMAKE_OSX_SYSROOT": "${presetName}",
-        "CMAKE_OSX_DEPLOYMENT_TARGET": "16.0",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "$env{IOS_DEPLOYMENT_TARGET}",
         "CMAKE_DISABLE_FIND_PACKAGE_SWIG": "YES",
         "FRAMEWORK_DESTINATION": "$env{DEST}/lib",
         "VCPKG_TARGET_TRIPLET": "arm64-ios"
@@ -129,12 +134,15 @@
     {
       "name": "androidarm",
       "description": "androidarm build",
+      "environment": {
+        "ANDROID_API_LEVEL": "30"
+      },
       "inherits": "mobile",
       "cacheVariables": {
         "CMAKE_ANDROID_ARCH_ABI": "armeabi-v7a",
         "CMAKE_ANDROID_NDK": "$env{ANDROID_NDK_HOME}",
         "CMAKE_SYSTEM_NAME": "Android",
-        "CMAKE_SYSTEM_VERSION": "30",
+        "CMAKE_SYSTEM_VERSION": "$env{ANDROID_API_LEVEL}",
         "CMAKE_DISABLE_FIND_PACKAGE_Python3": "YES",
         "BUILD_SHARED_LIBS": "NO",
         "VCPKG_TARGET_TRIPLET": "arm-neon-android"

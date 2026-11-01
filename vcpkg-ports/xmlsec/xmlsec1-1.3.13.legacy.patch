@@ -1,0 +1,204 @@
+Description: Accept RSA PKCS#1 v1.5 signatures without DigestInfo NULL parameters
+ Backport of the opt-in XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS
+ flag, set by libdigidocpp.
+Origin: upstream, https://github.com/lsh123/xmlsec/commit/1388e822bd40a0a5e79bc16cfd11c63ed914d9e1
+SPDX-License-Identifier: MIT
+--- a/include/xmlsec/transforms.h
++++ b/include/xmlsec/transforms.h
+@@ -275,6 +275,15 @@ typedef int             (*xmlSecTransformCtxPreExecuteCallback)         (xmlSecT
+  */
+ #define XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY           0x00000004
+ 
++/**
++ * @brief Accept RSA PKCS#1 v1.5 signatures with absent DigestInfo parameters.
++ * @details By default RSA PKCS#1 v1.5 signature verification requires the digest
++ * algorithm parameters in the signature's DigestInfo to be encoded as ASN.1 NULL.
++ * If this flag is set then signatures where the parameters are absent are also
++ * accepted. Currently only the OpenSSL backend supports this flag.
++ */
++#define XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS 0x00000010
++
+ 
+ /**
+  * @brief The transform execution context.
+--- a/include/xmlsec/xmldsig.h
++++ b/include/xmlsec/xmldsig.h
+@@ -123,6 +123,18 @@ typedef enum {
+  */
+ #define XMLSEC_DSIG_FLAGS_RELATIONSHIP_LEGACY                   0x00000040
+ 
++/**
++ * @brief If set, accept RSA PKCS#1 v1.5 signatures with absent DigestInfo parameters.
++ * @details By default RSA PKCS#1 v1.5 signature verification requires the digest
++ * algorithm parameters in the signature's DigestInfo to be encoded as ASN.1 NULL.
++ * If this flag is set then signatures where the parameters are absent are also
++ * accepted (see #XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS).
++ * This is propagated to the <dsig:SignedInfo/> processing context. It exists purely
++ * for backward compatibility with signatures created by some older implementations
++ * and is off by default.
++ */
++#define XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS  0x00000100
++
+ /**
+  * @brief XML DSig processing context.
+  */
+--- a/src/openssl/signatures.c
++++ b/src/openssl/signatures.c
+@@ -1168,6 +1168,131 @@ error:
+     return(NULL);
+ }
+ 
++#ifndef XMLSEC_NO_RSA
++
++/* The DER encoded DigestInfo is built with short form lengths only. */
++#define XMLSEC_OPENSSL_RSA_PKCS1_DIGEST_INFO_MAX_LEN    127
++
++/*
++ * RFC 8017 section 9.2 encodes the DigestInfo digest algorithm parameters as ASN.1 NULL,
++ * which OpenSSL requires. Some older implementations omitted the parameters instead: this
++ * function recovers the DigestInfo from the signature and accepts it only if it matches
++ * exactly the DER encoding of the expected digest with absent parameters.
++ *
++ * Returns 1 if the signature matches, 0 if it does not match, or a negative value if an error occurs.
++ */
++static int
++xmlSecOpenSSLEvpSignatureRsaPkcs1VerifyAbsentDigestParams(xmlSecTransformPtr transform,
++        xmlSecOpenSSLEvpSignatureCtxPtr ctx, const xmlSecByte* data, unsigned int dataLen,
++        const xmlSecByte* digest, xmlSecSize digestSize) {
++    xmlSecByte expected[XMLSEC_OPENSSL_RSA_PKCS1_DIGEST_INFO_MAX_LEN + 2];
++    xmlSecByte * expectedPtr;
++    const ASN1_OBJECT * digestOid;
++    EVP_PKEY_CTX *pKeyCtx = NULL;
++    xmlSecByte * recovered = NULL;
++    size_t recoveredLen = 0;
++    size_t expectedLen;
++    xmlSecSize oidSize;
++    int oidLen;
++    int ret;
++    int res = -1;
++
++    xmlSecAssert2(transform != NULL, -1);
++    xmlSecAssert2(ctx != NULL, -1);
++    xmlSecAssert2(ctx->pKey != NULL, -1);
++    xmlSecAssert2(ctx->digest != NULL, -1);
++    xmlSecAssert2(data != NULL, -1);
++    xmlSecAssert2(digest != NULL, -1);
++    xmlSecAssert2(digestSize > 0, -1);
++
++    /* build the expected DigestInfo: SEQUENCE { SEQUENCE { OID }, OCTET STRING digest } */
++    digestOid = OBJ_nid2obj(EVP_MD_type(ctx->digest));
++    if(digestOid == NULL) {
++        xmlSecOpenSSLError("OBJ_nid2obj", xmlSecTransformGetName(transform));
++        goto done;
++    }
++    oidLen = i2d_ASN1_OBJECT(digestOid, NULL);
++    if(oidLen <= 0) {
++        xmlSecOpenSSLError("i2d_ASN1_OBJECT", xmlSecTransformGetName(transform));
++        goto done;
++    }
++    XMLSEC_SAFE_CAST_INT_TO_SIZE(oidLen, oidSize, goto done, xmlSecTransformGetName(transform));
++    if((oidSize > XMLSEC_OPENSSL_RSA_PKCS1_DIGEST_INFO_MAX_LEN) ||
++       (digestSize > XMLSEC_OPENSSL_RSA_PKCS1_DIGEST_INFO_MAX_LEN) ||
++       (oidSize + digestSize + 4 > XMLSEC_OPENSSL_RSA_PKCS1_DIGEST_INFO_MAX_LEN)) {
++        xmlSecInvalidSizeMoreThanError("DigestInfo", oidSize + digestSize + 4,
++            (xmlSecSize)XMLSEC_OPENSSL_RSA_PKCS1_DIGEST_INFO_MAX_LEN, xmlSecTransformGetName(transform));
++        goto done;
++    }
++    expectedPtr = expected;
++    *(expectedPtr++) = 0x30; /* SEQUENCE */
++    *(expectedPtr++) = (xmlSecByte)(oidSize + digestSize + 4);
++    *(expectedPtr++) = 0x30; /* SEQUENCE */
++    *(expectedPtr++) = (xmlSecByte)oidSize;
++    ret = i2d_ASN1_OBJECT(digestOid, &expectedPtr);
++    if(ret != oidLen) {
++        xmlSecOpenSSLError("i2d_ASN1_OBJECT", xmlSecTransformGetName(transform));
++        goto done;
++    }
++    *(expectedPtr++) = 0x04; /* OCTET STRING */
++    *(expectedPtr++) = (xmlSecByte)digestSize;
++    memcpy(expectedPtr, digest, digestSize);
++    expectedLen = oidSize + digestSize + 6;
++
++    /* recover the DigestInfo from the signature */
++    pKeyCtx = EVP_PKEY_CTX_new_from_pkey(xmlSecOpenSSLGetLibCtx(), ctx->pKey, NULL);
++    if(pKeyCtx == NULL) {
++        xmlSecOpenSSLError("EVP_PKEY_CTX_new_from_pkey", xmlSecTransformGetName(transform));
++        goto done;
++    }
++    ret = EVP_PKEY_verify_recover_init(pKeyCtx);
++    if(ret <= 0) {
++        xmlSecOpenSSLError2("EVP_PKEY_verify_recover_init", xmlSecTransformGetName(transform),
++            "ret=%d", ret);
++        goto done;
++    }
++    ret = EVP_PKEY_CTX_set_rsa_padding(pKeyCtx, RSA_PKCS1_PADDING);
++    if(ret <= 0) {
++        xmlSecOpenSSLError2("EVP_PKEY_CTX_set_rsa_padding", xmlSecTransformGetName(transform),
++            "ret=%d", ret);
++        goto done;
++    }
++    ret = EVP_PKEY_verify_recover(pKeyCtx, NULL, &recoveredLen, data, dataLen);
++    if((ret <= 0) || (recoveredLen == 0)) {
++        xmlSecOpenSSLError2("EVP_PKEY_verify_recover", xmlSecTransformGetName(transform),
++            "ret=%d", ret);
++        goto done;
++    }
++    recovered = (xmlSecByte*)OPENSSL_malloc(recoveredLen);
++    if(recovered == NULL) {
++        xmlSecOpenSSLError("OPENSSL_malloc", xmlSecTransformGetName(transform));
++        goto done;
++    }
++    ret = EVP_PKEY_verify_recover(pKeyCtx, recovered, &recoveredLen, data, dataLen);
++    if(ret <= 0) {
++        /* invalid padding: the signature does not match */
++        res = 0;
++        goto done;
++    }
++
++    if((recoveredLen == expectedLen) && (CRYPTO_memcmp(recovered, expected, expectedLen) == 0)) {
++        res = 1;
++    } else {
++        res = 0;
++    }
++
++done:
++    if(recovered != NULL) {
++        OPENSSL_free(recovered);
++    }
++    if(pKeyCtx != NULL) {
++        EVP_PKEY_CTX_free(pKeyCtx);
++    }
++    return(res);
++}
++
++#endif /* XMLSEC_NO_RSA */
++
+ static int
+ xmlSecOpenSSLEvpSignatureVerify(xmlSecTransformPtr transform,
+                         const xmlSecByte* data, xmlSecSize dataSize,
+@@ -1221,6 +1346,13 @@ xmlSecOpenSSLEvpSignatureVerify(xmlSecTransformPtr transform,
+         /* signature is saved to XML as it was generated by OpenSSL */
+         XMLSEC_SAFE_CAST_SIZE_TO_UINT(dataSize, dataLen, goto done, xmlSecTransformGetName(transform));
+         ret = EVP_PKEY_verify(pKeyCtx, (xmlSecByte*)data, dataLen, dataToSign, dataToSignSize);
++#ifndef XMLSEC_NO_RSA
++        if((ret == 0) && (ctx->rsaPadding == RSA_PKCS1_PADDING) && (ctx->digest != NULL) &&
++           ((transformCtx->flags & XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS) != 0)) {
++            ret = xmlSecOpenSSLEvpSignatureRsaPkcs1VerifyAbsentDigestParams(transform, ctx,
++                data, dataLen, dataToSign, dataToSignSize);
++        }
++#endif /* XMLSEC_NO_RSA */
+         break;
+ 
+     case xmlSecOpenSSLEvpSignatureFormat_Dsa:
+--- a/src/xmldsig.c
++++ b/src/xmldsig.c
+@@ -474,6 +474,9 @@ xmlSecDSigCtxProcessSignatureNode(xmlSecDSigCtxPtr dsigCtx, xmlNodePtr node) {
+     if((dsigCtx->flags & XMLSEC_DSIG_FLAGS_USE_ASN1_SIGNATURE_VALUES) != 0) {
+         dsigCtx->transformCtx.flags |= XMLSEC_TRANSFORMCTX_FLAGS_SUPPORT_ASN1_SIGNATURE_VALUES;
+     }
++    if((dsigCtx->flags & XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS) != 0) {
++        dsigCtx->transformCtx.flags |= XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS;
++    }
+ 
+     /* read node data */
+     xmlSecAssert2(dsigCtx->id == NULL, -1);
