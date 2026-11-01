@@ -8,15 +8,15 @@ referenced by the Programmer's Guide and API documentation.
 Other releases:<br />
 [BDOC 2.0](https://www.skidsolutions.eu/repository/bdoc-spec20.pdf)<br />
 [BDOC 2.1.2](https://www.skidsolutions.eu/repository/bdoc-spec212.pdf)<br />
-[BDOC 2.1:2013 (Estonian)](https://www.id.ee/wp-content/uploads/2020/08/bdoc-spec21-est.pdf)<br />
-[BDOC 2.1.2 (Estonian)](https://www.id.ee/wp-content/uploads/2020/01/bdoc-spec212-est.pdf)
+[BDOC 2.1:2013 (Estonian)](https://www.id.ee/sites/default/files/documents/2026-11/bdoc-spec21-est.pdf)<br />
+[BDOC 2.1.2 (Estonian)](https://www.id.ee/sites/default/files/documents/2026-11/bdoc-spec212-est.pdf)
 </td></tr><tr><td>\anchor ADOC ADOC-V1.0</td><td>
 Specification ADOC-V1.0 of the Electronic Document Signed by the Electronic Signature
 
 [Official Lithuanian legal act and consolidated versions](https://www.e-tar.lt/portal/tt/legalActEditions/TAR.11EFBB8DA962)<br />
 [English translation](https://signa.mitsoft.lt/signa-web/webResources/docs/ADOC_specification_approved20090907_EN.pdf)
 </td></tr><tr><td>\anchor DDOC DigiDoc format</td><td>
-[DigiDoc file format](https://www.id.ee/wp-content/uploads/2020/08/digidoc_format_1.3.pdf)
+[DigiDoc file format](https://www.id.ee/sites/default/files/documents/2026-11/DigiDoc%20Format%20Specification%20.pdf)
 </td></tr><tr><td>\anchor XML-DSIG XML-DSIG</td><td>
 [IETF RFC 3275: "XML-Signature Syntax and Processing"](https://www.rfc-editor.org/rfc/rfc3275.html)
 </td></tr><tr><td>\anchor XML-DSIG-1-1 XML-DSIG 1.1</td><td>
@@ -90,7 +90,7 @@ Libdigidocpp library’s release notes
 [ETSI EN 319 411-2 V2.6.1 – Policy requirements for Trust Service Providers issuing EU qualified certificates](https://www.etsi.org/deliver/etsi_en/319400_319499/31941102/02.06.01_60/en_31941102v020601p.pdf)<br />
 [ETSI TS 101 456 V1.4.3 (2007-05) – Policy requirements for certification authorities issuing qualified certificates](https://www.etsi.org/deliver/etsi_ts/101400_101499/101456/01.04.03_60/ts_101456v010403p.pdf)
 </td></tr><tr><td>\anchor DD-libs DigiDoc libraries</td><td>
-https://www.id.ee/en/rubriik/digidoc-libraries/
+https://www.id.ee/en/developer-and-administrator/developers/digidoc-libraries
 </td></tr><tr><td>\anchor openeid-github ID-software GitHub project</td><td>
 https://github.com/open-eid
 </td></tr><tr><td>\anchor cpp-github Libdigidocpp GitHub project</td><td>

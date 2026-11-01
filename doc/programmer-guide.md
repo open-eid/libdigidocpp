@@ -345,7 +345,7 @@ Suggested warning message: "Time-stamp and OCSP issuance time difference is over
 
 Suggested warning message (also displayed in DigiDoc desktop application): "This DigiDoc documents has not been created according to specification, but the digital signatures is legally valid. You are not allowed to add or remove signatures to this container."
 
-More info: https://www.id.ee/en/article/digital-signing-and-electronic-signatures/
+More info: https://www.id.ee/en/help-and-instructions/signing-id-software/user-guides#different-levels-of-
 
 **15 IssuerNameSpace Warning** (DDOC 1.1, DDOC 1.2, DDOC 1.3)
 
@@ -353,7 +353,7 @@ More info: https://www.id.ee/en/article/digital-signing-and-electronic-signature
 
 Suggested warning message (also displayed in DigiDoc desktop application): "This DigiDoc documents has not been created according to specification, but the digital signatures is legally valid. You are not allowed to add or remove signatures to this container."
 
-More info: https://www.id.ee/en/article/digital-signing-and-electronic-signatures/
+More info: https://www.id.ee/en/help-and-instructions/signing-id-software/user-guides#different-levels-of-
 
 **N/A (Separate error code has not been determined.)** (DDOC 1.0, DDOC 1.1, DDOC 1.2)
 
@@ -361,7 +361,7 @@ DigiDoc file's version is older than currently supported. Note that the error si
 
 Suggested warning message (also displayed in DigiDoc desktop application): "The current file is a DigiDoc container that is not supported officially any longer. You are not allowed to add or remove signatures to this container"
 
-More info: https://www.id.ee/en/article/digidoc-container-format-life-cycle-2/
+More info: https://www.id.ee/en/developer-and-administrator/developers/digidoc-libraries#toetatud-failiformaadid
 
 #### Additional information about validation {#validation-info}
 

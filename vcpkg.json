@@ -15,17 +15,9 @@
     "features": {
       "tests": { "description": "Build tests", "dependencies": ["boost-test"] }
     },
-    "builtin-baseline": "e182cb4dd2df2ab02f66a1aabd5f35bbdc9522c7",
+    "builtin-baseline": "a853ca27e723b3bbcba999512ba00b5385b6b66a",
     "vcpkg-configuration": {
       "overlay-triplets": ["./vcpkg-triplets"],
-      "registries": [
-        {
-          "kind": "git",
-          "repository": "https://github.com/open-eid/vcpkg-ports",
-          "reference": "vcpkg-registry",
-          "baseline": "a6698ca4d4550e22124f754d95f1e2b455acb112",
-          "packages": ["openssl", "xmlsec"]
-        }
-      ]
+      "overlay-ports": ["./vcpkg-ports"]
     }
 }

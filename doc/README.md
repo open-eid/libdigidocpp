@@ -68,7 +68,7 @@ The functional features supported with Libdigidocpp are:
 
   > [!NOTE]
   > BDOC 1.0 file format is not supported (more info can be found from
-  > https://www.id.ee/en/article/digidoc-container-format-life-cycle-2/).
+  > https://www.id.ee/en/developer-and-administrator/developers/digidoc-libraries#toetatud-failiformaadid).
 
 - **Signature profile** – signature profiles are based on the profiles defined
   by XAdES ([XAdES](#XAdES)).
