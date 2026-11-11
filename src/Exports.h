@@ -14,7 +14,7 @@
   #endif
   #define DIGIDOCPP_NO_EXPORT
   #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
-    #define DIGIDOCPP_DEPRECATED __declspec(deprecated)
+    #define DIGIDOCPP_DEPRECATED [[deprecated]]
   #else
     #define DIGIDOCPP_DEPRECATED
   #endif
@@ -22,7 +22,7 @@
 #else
   #define DIGIDOCPP_EXPORT __attribute__ ((visibility("default")))
   #define DIGIDOCPP_NO_EXPORT __attribute__ ((visibility("hidden")))
-  #define DIGIDOCPP_DEPRECATED __attribute__ ((__deprecated__))
+  #define DIGIDOCPP_DEPRECATED [[deprecated]]
 #endif
 
 #define DISABLE_COPY(Class) \
