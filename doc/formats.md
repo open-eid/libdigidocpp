@@ -39,6 +39,8 @@ existing signatures and trust lists that previously passed validation.
 
 The ETSI standard \ref ASiC "EN 319 162-1" defines a container format for encapsulating signed files, signatures, and supporting information. ASiC-E documents use the Extended form and contain signatures conforming to \ref XAdES "XAdES EN 319 132-1".
 
+ASiC-E files use the `.asice` file extension or its short form `.sce`.
+
 ASiC-E container is a ZIP file consisting of the following objects:
 - a file named "mimetype", containing only the following value: `application/vnd.etsi.asic-e+zip`
 - data files in original format.
@@ -179,6 +181,12 @@ complete Lithuanian ADOC format family.
 
 In addition to the Associated Signature Extended form (ASiC-E), the \ref ASiC "ETSI standard EN 319 162-1" defines a Simple form which is used for encapsulating a single data file and a signature or time-stamp token associated with it.
 
+ASiC-S files use the `.asics` file extension or its short form `.scs`. A new
+ASiC-S container must use one of them. When opening, a file whose `mimetype`
+entry is present but not first is read as ASiC-S only with one of these
+extensions. A file without a `mimetype` entry is not opened; see "Mimetype
+compatibility" in the [implementation notes](implementation.md).
+
 An ASiC-S container is a ZIP file consisting of the following objects:
 - an optional file named "mimetype", containing only the following value: `application/vnd.etsi.asic-s+zip`
 - data object (file) in original format.
@@ -221,7 +229,8 @@ sent to SiVa.
 
 ## Format compatibility notes {#implementation-notes}
 
-These notes document signature-validation and container-serialization choices that supplement the referenced format specifications.
+These notes document signature creation and validation choices that supplement
+the referenced format specifications.
 
 ### Digital signature related notes {#signature-notes}
 
@@ -252,10 +261,3 @@ These notes document signature-validation and container-serialization choices th
 13. Special characters in URI attribute values are handled according to \ref RFC3986 "RFC 3986" (since v3.9 of the library): the characters are percent-encoded, except of unreserved characters and delimiters. Both percent-encoded and non-percent-encoded characters are supported during signature's validation.
 14. When validating a BDOC-TS document then the difference between the OCSP validity confirmation's production time (producedAt field) and the time-stamp token's creation time (\ref RFC3161 "RFC 3161 TSTInfo.genTime") is checked. An exception (`OCSPBeforeTimeStamp`) is thrown if the OCSP confirmation's time is earlier than the time-stamp's time. If the OCSP confirmation's time is later than the time-stamp's time by more than 15 minutes then a warning (`ProducedATLateWarning`) is returned. There is no upper limit on the difference.
 15. When an OCSP response is requested (signing or extending to LT), the validity period of the OCSP response is checked against the signer's computer time: the response's thisUpdate time must not be more than 15 minutes later or more than 2 minutes earlier than the computer time, and its nextUpdate time, if present, must not be more than 15 minutes earlier than the computer time. Otherwise an exception (`OCSPTimeSlot`) is thrown and the signing or extension is cancelled.
-
-### Container related notes {#container-notes}
-
-1. ASiC-E files are created with .asice or .sce file extension.
-2. Signatures are stored in `META-INF/signatures*.xml` files where ‘`*`’ is a sequence number, counting is started from zero.
-3. It is not allowed to add two data files with the same name to the container as the signed data file must be uniquely identifiable in the container.
-4. All data files in the container must be signed. All signatures in the container must sign all of the data files.

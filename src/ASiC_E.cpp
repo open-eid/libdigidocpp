@@ -26,7 +26,7 @@ public:
         for(unsigned int i = 0; signatures.count(file = Log::format("META-INF/signatures%u.xml", i++)); );
         return file;
     }
-    vector<DataFile*> metadata;
+    vector<unique_ptr<DataFilePrivate>> metadata;
     map<string,Signatures*> signatures;
 };
 
@@ -82,14 +82,14 @@ ASiC_E::ASiC_E(const string &path, bool create) try
         validateDataFilePath(full_path);
         if(mediaType() == MIMETYPE_ADOC &&
             (full_path.starts_with("META-INF/") || full_path.starts_with("metadata/")))
-            d->metadata.push_back(new DataFilePrivate(z, string(full_path), string(media_type)));
+            d->metadata.push_back(make_unique<DataFilePrivate>(z, string(full_path), string(media_type)));
         else
             addDataFilePrivate(z, full_path, media_type);
     }
     if(!mimeFound)
         THROW("Manifest is missing mediatype file entry.");
 
-    for(const string &file: z.list())
+    for(string_view file: z.list())
     {
         zproperty(file) = z.properties(file);
         /**
@@ -106,7 +106,7 @@ ASiC_E::ASiC_E(const string &path, bool create) try
             }
             catch(const Exception &e)
             {
-                THROW_CAUSE(e, "Failed to parse signature '%s'.", file.c_str());
+                THROW_CAUSE(e, "Failed to parse signature '%.*s'.", STR_VIEW_FMT(file));
             }
             continue;
         }
@@ -117,7 +117,7 @@ ASiC_E::ASiC_E(const string &path, bool create) try
             continue;
         }
         if(manifestFiles.erase(file) == 0)
-            THROW("File '%s' found in container is not described in manifest.", file.c_str());
+            THROW("File '%.*s' found in container is not described in manifest.", STR_VIEW_FMT(file));
     }
     if(!manifestFiles.empty())
         THROW("Manifest describes files that are not found in container.");
@@ -131,12 +131,9 @@ catch(...)
     THROW("Failed to parse manifest XML: Unknown exception");
 }
 
-ASiC_E::~ASiC_E()
-{
-    for_each(d->metadata.cbegin(), d->metadata.cend(), default_delete<DataFile>());
-}
+ASiC_E::~ASiC_E() noexcept = default;
 
-vector<DataFile*> ASiC_E::metaFiles() const
+const vector<unique_ptr<DataFilePrivate>> &ASiC_E::metaFiles() const
 {
     return d->metadata;
 }
@@ -210,10 +207,10 @@ unique_ptr<Container> ASiC_E::openInternal(const string &path)
     return unique_ptr<Container>(new ASiC_E(path, false));
 }
 
-void ASiC_E::loadSignatures(XMLDocument &&doc, const string &file)
+void ASiC_E::loadSignatures(XMLDocument &&doc, string_view file)
 {
     auto signatures = make_shared<Signatures>(std::move(doc), mediaType());
-    d->signatures.emplace(file, signatures.get());
+    d->signatures.emplace(string(file), signatures.get());
     for(auto s = signatures->signature(); s; s++)
         addSignature(make_unique<SignatureXAdES_LTA>(signatures, s, this));
 }

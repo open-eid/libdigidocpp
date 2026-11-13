@@ -13,7 +13,7 @@ env:
   CMAKE_BUILD_PARALLEL_LEVEL: 4
   CTEST_PARALLEL_LEVEL: 4
   # Required dependencies (does not include packaging and optional dependencies)
-  FEDORA_DEPS: cmake gcc-c++ libtool-ltdl-devel libxml2-devel minizip-ng-compat-devel zlib-devel xmlsec1-openssl-devel
+  FEDORA_DEPS: cmake gcc-c++ libtool-ltdl-devel libxml2-devel zlib-devel xmlsec1-openssl-devel
   UBUNTU_DEPS: cmake libxml2-dev libxmlsec1-dev zlib1g-dev
   # Update with the versions and checksums in the windows-tools job
   WINDOWS_TOOLS: windows-tools-python-3.13.17-doxygen-1.18.0-swig-4.5.1

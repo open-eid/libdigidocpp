@@ -8,7 +8,7 @@
 #include "XMLDocument.h"
 #include "util/algorithm.h"
 #include "util/File.h"
-#include "util/XMLText.h"
+#include "util/text.h"
 #include "util/log.h"
 
 #include <array>
