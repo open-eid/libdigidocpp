@@ -286,6 +286,8 @@ string File::fromUriPath(string_view path)
     {
         if(*i == '%' && fromHexChar(i + 1, path.end(), value))
         {
+            if(value == 0)
+                THROW("URI '%.*s' contains an encoded NUL character", STR_VIEW_FMT(path));
             ret += static_cast<char>(value);
             i += 2;
         }

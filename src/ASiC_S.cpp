@@ -6,6 +6,7 @@
 #include "DataFile_p.h"
 #include "Exception.h"
 #include "SiVaContainer.h"
+#include "SiVaContainer_p.h"
 #include "SignatureTST.h"
 #include "SignatureXAdES_LTA.h"
 #include "crypto/Signer.h"
@@ -31,13 +32,22 @@ ASiC_S::ASiC_S(const string &path, const ZipSerialize &z, ContainerOpenCB *cb)
 {
     bool foundTimestamp = false;
     bool foundManifest = false;
-    for(string_view file: z.list())
+    const auto list = z.list();
+    for(string_view file: list)
     {
         zproperty(file) = z.properties(file);
         if(file == "mimetype")
+        {
+            // A first mimetype entry is already read to identify the container.
+            if(list.front() != "mimetype")
+                verifyEntry(z, file);
             continue;
+        }
         if(file == "META-INF/timestamp.tst")
+        {
             foundTimestamp = true;
+            continue;
+        }
         if(file == "META-INF/ASiCArchiveManifest.xml")
         {
             if(!containerSignatures().empty())
@@ -53,8 +63,14 @@ ASiC_S::ASiC_S(const string &path, const ZipSerialize &z, ContainerOpenCB *cb)
             for(auto s = signatures->signature(); s; s++)
                 addSignature(make_unique<SignatureXAdES_LTA>(signatures, s, this));
         }
+        else if(isSiVaCAdESSignature(file))
+            THROW("CAdES signature '%.*s' can not be validated locally.", STR_VIEW_FMT(file));
         else if(file.starts_with("META-INF/"))
+        {
+            // Read entries not parsed above, so none hides a local file past its data
+            verifyEntry(z, file);
             continue;
+        }
         else if(const auto directory = File::directory(file);
             !directory.empty() && directory != "/" && directory != "./")
             THROW("Subfolders are not supported %.*s", STR_VIEW_FMT(directory));

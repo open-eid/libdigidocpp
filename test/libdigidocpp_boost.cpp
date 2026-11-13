@@ -1487,6 +1487,13 @@ BOOST_AUTO_TEST_CASE(FromUriPathPreservesInvalidEscape)
     BOOST_CHECK_EQUAL(util::File::fromUriPath("file%A.txt"), "file%A.txt");
 }
 
+BOOST_AUTO_TEST_CASE(FromUriPathRejectsEncodedNul)
+{
+    BOOST_CHECK_EXCEPTION(util::File::fromUriPath("test1.txt%00x"), Exception, [](const Exception &e) {
+        return e.msg().contains("encoded NUL character");
+    });
+}
+
 BOOST_AUTO_TEST_CASE(HexToBinConvertsHexEncodedStringToBinaryData)
 {
     const string asciiEncodedStr = "3031323334";
@@ -1495,6 +1502,38 @@ BOOST_AUTO_TEST_CASE(HexToBinConvertsHexEncodedStringToBinaryData)
     auto result = util::File::hexToBin(asciiEncodedStr);
 
     BOOST_CHECK_EQUAL(expectedDecodedData, result);
+}
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE(DDocSuite)
+BOOST_AUTO_TEST_CASE(rejectsDataFileNamesWithPaths)
+{
+    // Refusing online validation makes an accepted DDoc fail before any request is sent
+    struct OfflineCB final: public ContainerOpenCB {
+        bool validateOnline() const final { return false; }
+    } cb;
+    const auto open = [&cb](string_view fileName) {
+        TemporaryContainer ddoc;
+        fs::remove(ddoc.path);
+        ddoc.path += ".ddoc";
+        ofstream(ddoc.path) << R"(<?xml version="1.0" encoding="UTF-8"?>)"
+            R"(<SignedDoc format="DIGIDOC-XML" version="1.3" xmlns="http://www.sk.ee/DigiDoc/v1.3.0#">)"
+            R"(<DataFile ContentType="EMBEDDED_BASE64" Filename=")" << fileName
+            << R"(" Id="D0" MimeType="text/plain" Size="4">ZGF0YQ==</DataFile></SignedDoc>)";
+        return Container::openPtr(ddoc.name(), &cb);
+    };
+
+    BOOST_CHECK_EXCEPTION(open("test.txt"), Exception, [](const Exception &e) {
+        return e.msg() == "Online validation disabled";
+    });
+    constexpr array<string_view, 6> invalid {"", ".", "..", "../test.txt", "folder/test.txt", R"(folder\test.txt)"};
+    for(string_view fileName: invalid)
+    {
+        BOOST_TEST_CONTEXT(fileName)
+            BOOST_CHECK_EXCEPTION(open(fileName), Exception, [](const Exception &e) {
+                return exceptionContains(e, "cannot contain directory path");
+            });
+    }
 }
 BOOST_AUTO_TEST_SUITE_END()
 
@@ -1542,6 +1581,41 @@ BOOST_AUTO_TEST_CASE(only_cades_signature_names_route_to_siva)
     BOOST_CHECK_EXCEPTION(Container::openPtr("xades-signature-p7s.asice", &cb), Exception, [](const Exception &e) {
         return e.msg() == "Online validation disabled";
     });
+
+    // Only a container whose first entry is mimetype is sent to SiVa; a misplaced one is opened locally and rejected
+    vector<digidoc::test::Entry> entries;
+    for(auto &[name, content]: digidoc::test::readEntries("xades-signature-p7s.asice"))
+    {
+        const bool compressed = name != "mimetype";
+        entries.push_back({std::move(name), std::move(content), compressed});
+    }
+    BOOST_REQUIRE_EQUAL(entries.front().name, "mimetype");
+    rotate(entries.begin(), next(entries.begin()), entries.end());
+    digidoc::test::Fixture fixture(entries);
+    fs::remove(fixture.path);
+    fixture.path += ".asice";
+    BOOST_CHECK_EXCEPTION(Container::openPtr(fixture.save(), &cb), Exception, [](const Exception &e) {
+        return exceptionContains(e, "required mimetype not found") && !exceptionContains(e, "Online validation disabled");
+    });
+}
+
+BOOST_AUTO_TEST_CASE(local_file_hidden_in_mimetype_entry_is_rejected)
+{
+    // A deflated mimetype whose declared compressed size also covers a hidden local
+    // entry is caught when the mimetype is read for its media type.
+    BOOST_CHECK_THROW(Container::openPtr("asice-mimetype-carrier.asice"), Exception);
+}
+
+BOOST_AUTO_TEST_CASE(local_file_hidden_in_meta_entry_is_rejected)
+{
+    // META-INF/extra.xml declares a compressed size that also covers a hidden local
+    // entry a streaming reader would expose; opening must read it and reject it.
+    BOOST_CHECK_THROW(Container::openPtr("asice-hidden-in-meta.asice"), Exception);
+    // The same container without the hidden bytes opens normally.
+    auto d = Container::openPtr("asice-extra-meta.asice");
+    BOOST_REQUIRE(d);
+    BOOST_REQUIRE_EQUAL(d->dataFiles().size(), 1U);
+    BOOST_CHECK_EQUAL(d->dataFiles().front()->fileName(), "test1.txt");
 }
 
 BOOST_AUTO_TEST_CASE(empty_supplemental_certificates_do_not_break_validation)
@@ -1762,9 +1836,136 @@ BOOST_AUTO_TEST_CASE(adoc_ocsp_requires_trusted_time_stamped_signature)
     BOOST_CHECK_EQUAL(requests(trusted, true), 1);
     BOOST_CHECK_LT(chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now() - start).count(), 15);
 }
+
+BOOST_AUTO_TEST_CASE(ReferenceURIWithEncodedNul)
+{
+    // URI="test1.txt%00x": xmlsec would digest test1.txt, so the decoded NUL must be rejected
+    auto d = Container::openPtr("test-nul-uri.asice");
+    BOOST_REQUIRE_EQUAL(d->signatures().size(), 1U);
+    BOOST_CHECK_EXCEPTION(d->signatures().front()->validate(), Exception, [](const Exception &e) {
+        return exceptionContains(e, "encoded NUL character");
+    });
+}
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(ASiCSTestSuite)
+namespace
+{
+vector<digidoc::test::Entry> asicsEntries(bool xades)
+{
+    vector<digidoc::test::Entry> result{{"mimetype", ASiCS::TYPE}};
+    for(auto &[name, content]: digidoc::test::readEntries(xades ? "asice-extra-meta.asice" : "test.asics"))
+    {
+        if(name == "mimetype")
+            continue;
+        if(xades && name.starts_with("META-INF/"))
+        {
+            if(name.contains("signatures") && name.ends_with(".xml"))
+                result.push_back({"META-INF/signatures.xml", std::move(content), true});
+        }
+        else
+            result.push_back({std::move(name), std::move(content), true});
+    }
+    return result;
+}
+
+void checkASiCS(const string &path)
+{
+    auto container = Container::openPtr(path);
+    BOOST_REQUIRE(container);
+    BOOST_CHECK_EQUAL(container->mediaType(), ASiCS::TYPE);
+    BOOST_CHECK_EQUAL(container->dataFiles().size(), 1U);
+    BOOST_CHECK_EQUAL(container->signatures().size(), 1U);
+}
+}
+
+BOOST_AUTO_TEST_CASE(readsLateMimetype)
+{
+    for(bool xades: {false, true})
+    {
+        auto entries = asicsEntries(xades);
+        rotate(entries.begin(), next(entries.begin()), entries.end());
+        entries.back().compressed = true;
+        entries.back().descriptor = true;
+        // Without a leading mimetype, only the extension identifies ASiC-S.
+        const auto asics = [](digidoc::test::Fixture &fixture) {
+            fs::remove(fixture.path);
+            fixture.path += ".asics";
+        };
+        digidoc::test::Fixture fixture(entries);
+        asics(fixture);
+        checkASiCS(fixture.save());
+        fixture.hideLocalFile(entries.size() - 1);
+        BOOST_CHECK_THROW(Container::openPtr(fixture.save()), Exception);
+
+        entries.pop_back();
+        digidoc::test::Fixture withoutMimetype(entries);
+        asics(withoutMimetype);
+        checkASiCS(withoutMimetype.save());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rejectsCAdESSignatureNotSentToSiVa)
+{
+    struct OfflineCB final: public ContainerOpenCB {
+        bool validateOnline() const final { return false; }
+    } cb;
+    const auto check = [&cb](const vector<digidoc::test::Entry> &entries, string_view extension, string_view message) {
+        digidoc::test::Fixture fixture(entries);
+        fs::remove(fixture.path);
+        fixture.path += extension;
+        BOOST_CHECK_EXCEPTION(Container::openPtr(fixture.save(), &cb), Exception, [message](const Exception &e) {
+            return exceptionContains(e, message);
+        });
+    };
+    constexpr string_view rejected = "can not be validated locally";
+    for(bool xades: {false, true})
+        BOOST_TEST_CONTEXT("xades " << xades)
+        {
+            auto entries = asicsEntries(xades);
+            entries.push_back({"META-INF/signature.p7s", "CAdES"});
+            check(entries, ".asics", "Online validation disabled");
+            // SiVa is selected by extension, so other names are opened locally
+            check(entries, ".zip", rejected);
+
+            rotate(entries.begin(), next(entries.begin()), entries.end());
+            check(entries, ".asics", rejected);
+            entries.pop_back();
+            check(entries, ".asics", rejected);
+        }
+
+    // Without another signature the error must still name the CAdES signature
+    check({{"test.txt", "data"}, {"META-INF/signature.p7s", "CAdES"}}, ".asics", rejected);
+}
+
+BOOST_AUTO_TEST_CASE(readsIgnoredMetadata)
+{
+    for(bool xades: {false, true})
+        for(const char *name: {"META-INF/extra.xml", "META-INF/"})
+        {
+            auto entries = asicsEntries(xades);
+            entries.push_back({name, "", true, true});
+            digidoc::test::Fixture fixture(entries);
+            checkASiCS(fixture.save());
+            fixture.hideLocalFile(entries.size() - 1);
+            BOOST_CHECK_THROW(Container::openPtr(fixture.save()), Exception);
+        }
+}
+
+BOOST_AUTO_TEST_CASE(checksIgnoredMetadataCRC)
+{
+    for(bool xades: {false, true})
+    {
+        auto entries = asicsEntries(xades);
+        entries.push_back({"META-INF/extra.xml", ""});
+        digidoc::test::Fixture fixture(entries);
+        checkASiCS(fixture.save());
+        fixture.patch(fixture.local.back() + 14, 1, 4);
+        fixture.patch(fixture.central.back() + 16, 1, 4);
+        BOOST_CHECK_THROW(Container::openPtr(fixture.save()), Exception);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(OpenValidASiCSContainer)
 {
     auto d = Container::openPtr("test.asics");

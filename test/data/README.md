@@ -10,6 +10,9 @@
 
 * [misplaced-mimetype.asics](misplaced-mimetype.asics) - The entries of `test.asics` with the
   `mimetype` entry stored last. ASiC-S opening accepts it only with an `.asics` or `.scs` extension.
+* [test-nul-uri.asice](test-nul-uri.asice) - `test.asice` with the signature
+  reference URI changed to `test1.txt%00x`. Validation must reject the encoded
+  NUL instead of resolving the reference to `test1.txt`.
 * `keyinfo-empty-cert.asice`, `certvalues-empty-cert.asice`, and
   `keyinfo-whitespace-cert.asice` - LT signatures with empty or whitespace-only supplemental
   certificate elements in KeyInfo or CertificateValues. The empty elements must

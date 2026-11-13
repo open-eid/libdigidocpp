@@ -140,10 +140,19 @@ int initXmlSecCallback()
 
             // Since xmlsec 1.3.13 the URI is passed as-is, older versions pass it percent-decoded
 #if VERSION_CHECK(XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR, XMLSEC_VERSION_SUBMINOR) >= VERSION_CHECK(1, 3, 13)
-            auto find = [uriName = File::fromUriPath(name)](const auto &files) -> const DataFile* {
+            string uriName;
+            // An exception must not unwind through xmlsec's C code
+            try {
+                uriName = File::fromUriPath(name);
+            } catch(const Exception &e) {
+                xmlSecError(__FILE__,__LINE__, "xmlSecIORegisterCallbacks", nullptr, nullptr, 0,
+                    "%s", e.msg().c_str());
+                return {};
+            }
 #else
-            auto find = [uriName = string_view(name)](const auto &files) -> const DataFile* {
+            string_view uriName = name;
 #endif
+            auto find = [&uriName](const auto &files) -> const DataFile* {
                 for(const auto &file: files)
                 {
                     if(file->fileName() == uriName)
