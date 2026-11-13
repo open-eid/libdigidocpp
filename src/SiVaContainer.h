@@ -11,6 +11,7 @@ namespace digidoc
 {
 class SiVaContainer;
 class Exception;
+class ZipSerialize;
 
 class SignatureSiVa final: public Signature
 {
@@ -96,7 +97,8 @@ private:
     DISABLE_COPY(SiVaContainer);
 
     std::unique_ptr<std::istream> parseDDoc(std::istream &ddoc, bool useHashCode);
-    void validate(std::istream &document, const std::string &fileName, ContainerOpenCB *cb, bool useHashCode);
+    void validate(std::istream &document, std::string_view fileName, ContainerOpenCB *cb, bool useHashCode,
+        const ZipSerialize *zip = nullptr, const std::vector<std::string_view> &list = {});
 
     struct Private;
     std::unique_ptr<Private> d;

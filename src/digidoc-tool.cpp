@@ -390,6 +390,9 @@ static int printUsage(const char *executable)
     << "      for additional options look sign command" << endl << endl
     << "  Command open:" << endl
     << "    Example: " << executable << " open container-file.asice" << endl
+    << "    SiVa ASiC: lists/extracts only root data files reported in signature scopes." << endl
+    << "      Each signature must cover every data file to validate successfully." << endl
+    << "      --extractAll still requires the SiVa request for these containers." << endl
     << "    Available options:" << endl
     << "      --warnings=(ignore,warning,error) - hide warning details, show them (default), or fail on warnings" << endl
     << "      --extractAll[=path]    - extracts documents without validating signatures (to path when provided)" << endl

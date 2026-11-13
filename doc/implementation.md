@@ -79,6 +79,28 @@ The archive time-stamp digest covers every signature reference, so a
 signature with an archive time-stamp fails validation when one of its
 references has a missing or empty `URI` attribute.
 
+## ASiC data-file coverage policy {#asic-data-file-coverage}
+
+Every signature must cover every data file in the container. This policy
+applies to locally validated ASiC signatures and to CAdES ASiC signatures
+validated through SiVa. Coverage is checked independently for each signature;
+the union of several signatures' scopes is insufficient. Incomplete coverage
+adds signature validation errors even if SiVa reports that signature as valid.
+
+For local XAdES signatures, validation reports
+`Manifest datafile not listed in signature references` for each container data
+file that the signature does not reference. ADOC signatures may also reference
+the container's `META-INF` metadata files. If any file reference matches neither
+a data file nor permitted ADOC metadata, validation reports
+`Manifest references and signature references do not match`.
+
+This is a deliberate library restriction. [ETSI EN 319 162-1 V1.1.1,
+clauses 4.1.2 and 4.4.1](https://www.etsi.org/deliver/etsi_en/319100_319199/31916201/01.01.01_60/en_31916201v010101p.pdf)
+allows signatures to cover different subsets of files. Consequently, otherwise
+valid ASiC-E containers produced by other tools, including CAdES containers
+validated through SiVa, can receive signature validation errors in
+libdigidocpp.
+
 ## ZIP container reading {#zip-reading}
 
 The internal ZIP reader indexes entries from the central directory and checks
@@ -187,6 +209,43 @@ returns `false`, the library does not contact SiVa and opening these formats
 fails. Without a callback, formats that require SiVa are sent automatically.
 Other network access, such as TSL updates and requests to OCSP or time-stamp
 services, can still occur.
+
+### ASiC routing and data-file exposure {#siva-asic-files}
+
+ASiC containers are routed to SiVa when they contain an entry directly in
+`META-INF/` whose file name contains `signature` and has the `.p7s`
+extension, matching the CAdES signature-file naming convention. An unrelated
+`.p7s` entry alone, including one in a subdirectory of `META-INF/`, does not
+select SiVa validation.
+
+The 1000-data-file limit is checked before contacting SiVa, independently of
+signature scopes. It counts root-level data entries, excluding `mimetype`,
+`META-INF/` entries and directories.
+
+For these containers, data files are exposed only after the SiVa response has
+been processed. Only root-level data files counted by that limit and named in
+at least one signature's `signatureScopes` are exposed through
+digidoc::Container::dataFiles, so a reported `mimetype` is not. Other
+entries are read and discarded to verify their CRC, size and compressed-stream
+boundary, as described in \ref zip-reading. A failure in
+these checks prevents opening the container, including when the affected entry
+would not have been exposed. These content checks run after the SiVa request.
+
+A reported signature scope whose name is absent from the ZIP index adds a
+validation error to that signature. Missing, empty or malformed scopes also
+add a signature validation error; they do not by themselves prevent the other
+signatures from being opened. No files are exposed on behalf of a signature
+with missing or malformed scopes. Files named by a reported scope can still
+be exposed when that signature is invalid, so callers must validate signatures
+before treating the files as signed. An ASiC response with no reported
+signatures prevents opening the container.
+
+When the signed data file of an ASiC-S container is itself a ZIP archive, SiVa
+also reports the files inside it as `ARCHIVED` scopes. These are ignored,
+because they do not name entries of the ASiC container; the archive's own scope
+determines the coverage.
+
+### DDoc enclosed in ASiC-S {#siva-enclosed-ddoc}
 
 An ASiC-S container whose only data file is a `.ddoc` file and whose only
 signature is an \ref RFC3161 "RFC 3161" time-stamp token can enclose a DDoc.

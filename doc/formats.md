@@ -8,6 +8,13 @@ Actively used digitally signed file formats in DigiDoc system are:
 
 The following chapters provide an overview of the ASiC-E (XAdES) digitally signed file format, which is the preferred format for creating signed documents with Libdigidocpp.
 
+ASiC containers with CAdES signatures are validated through SiVa. For these
+containers, the library exposes only root-level data files named in SiVa's
+signature scopes. Every signature must cover every data file; this library
+policy is stricter than the ASiC standard's allowance for different signed
+subsets. See the [implementation notes](implementation.md) sections on ASiC
+routing, data-file exposure and coverage policy.
+
 Local validation requires exactly one time-stamp token in each decoded XAdES
 `EncapsulatedTimeStamp` and each ASiC-S `.tst` file, including archive
 time-stamps. Trailing bytes after the token cause validation to fail, even in

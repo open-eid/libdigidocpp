@@ -11,6 +11,7 @@
 #include <DataFile.h>
 #include <DataFile_p.h>
 #include <Signature.h>
+#include <SiVaContainer_p.h>
 #include <XmlConf.h>
 #include <XMLDocument.h>
 #include <crypto/Digest.h>
@@ -97,6 +98,70 @@ const string ASiCS::EXT = "asics";
 }
 
 BOOST_GLOBAL_FIXTURE(TestFixture);
+
+BOOST_AUTO_TEST_SUITE(SiVaScopeSuite)
+BOOST_AUTO_TEST_CASE(requiresNonEmptyNamedScopes)
+{
+    using nlohmann::json;
+    const json signature = {{"signatureScopes", {{{"name", "document.txt"}}}}};
+    BOOST_CHECK_EQUAL(requireSiVaSignatureScopes(signature).size(), 1U);
+    BOOST_CHECK_THROW(requireSiVaSignatureScopes(json::object()), Exception);
+}
+
+BOOST_AUTO_TEST_CASE(ignoresScopesInsideSignedArchive)
+{
+    using nlohmann::json;
+    // SiVa report of an ASiC-S container whose data file package.zip contains inner.txt
+    const json signature = {{"signatureScopes", {
+        {{"name", "package.zip"}, {"scope", "FULL"}, {"content", "ASiCS archive"}},
+        {{"name", "inner.txt"}, {"scope", "ARCHIVED"}, {"content", "ASiCS archive content"}}}}};
+    const auto covered = requireSiVaSignatureScopes(signature);
+    BOOST_REQUIRE_EQUAL(covered.size(), 1U);
+    BOOST_CHECK_EQUAL(*covered.cbegin(), "package.zip");
+
+    // An outer file with the name of an archived file is not covered
+    const auto uncovered = uncoveredSiVaDataFiles({"package.zip", "inner.txt"}, covered);
+    BOOST_REQUIRE_EQUAL(uncovered.size(), 1U);
+    BOOST_CHECK_EQUAL(uncovered.front(), "inner.txt");
+}
+
+BOOST_AUTO_TEST_CASE(rejectsMissingOrMalformedScopeNames)
+{
+    using nlohmann::json;
+    for(const json &scopes: {json(), json::array(), json("document.txt"),
+            json::array({json::object()}), json::array({{{"name", ""}}}),
+            json::array({{{"name", nullptr}}}), json::array({{{"name", 42}}})})
+    {
+        const json signature = {{"signatureScopes", scopes}};
+        BOOST_CHECK_THROW(requireSiVaSignatureScopes(signature), Exception);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(reportsDataFilesNotCoveredBySignature)
+{
+    const vector<string_view> files{"mimetype", "META-INF/manifest.xml", "META-INF/signature.p7s",
+        "META-INF/", "signed.txt", "unsigned.txt", "folder/", "folder/nested.txt"};
+    const auto uncovered = uncoveredSiVaDataFiles(files, {"signed.txt", "META-INF/ASiCManifest.xml"});
+    constexpr array<string_view, 2> expected{"unsigned.txt", "folder/nested.txt"};
+    BOOST_CHECK_EQUAL_COLLECTIONS(uncovered.cbegin(), uncovered.cend(), expected.cbegin(), expected.cend());
+    BOOST_CHECK(uncoveredSiVaDataFiles(files, {"signed.txt", "unsigned.txt", "folder/nested.txt"}).empty());
+}
+
+BOOST_AUTO_TEST_CASE(classifiesSiVaContainerEntries)
+{
+    for(string_view file: {"META-INF/signature.p7s", "META-INF/signatures0.p7s", "META-INF/mysignature.p7s"})
+        BOOST_CHECK_MESSAGE(isSiVaCAdESSignature(file), file);
+    for(string_view file: {"META-INF/file.p7s", "META-INF/attachments/file.p7s", "META-INF/signature-info/file.p7s",
+            "META-INF/signatures/signature.p7s", "signature.p7s", "META-INF/signature.xml", "META-INF\\signature.p7s"})
+        BOOST_CHECK_MESSAGE(!isSiVaCAdESSignature(file), file);
+    BOOST_CHECK(isSiVaRootDataFile("test.txt"));
+    for(string_view file: {"mimetype", "META-INF/manifest.xml", "folder/", "folder/nested.txt", "/test.txt",
+            "\\test.txt", "./test.txt"})
+        BOOST_CHECK_MESSAGE(!isSiVaRootDataFile(file), file);
+    BOOST_CHECK(isSiVaDataFile("folder/nested.txt"));
+    BOOST_CHECK(!isSiVaDataFile("mimetype"));
+}
+BOOST_AUTO_TEST_SUITE_END()
 
 namespace
 {
@@ -1434,6 +1499,51 @@ BOOST_AUTO_TEST_CASE(HexToBinConvertsHexEncodedStringToBinaryData)
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(ASiCETestSuite)
+BOOST_AUTO_TEST_CASE(siva_data_file_limit_is_checked_before_online_validation)
+{
+    struct OfflineCB final: public ContainerOpenCB {
+        bool validateOnline() const final { return false; }
+    } cb;
+
+    for(size_t count: {1000U, 1001U})
+    {
+        vector<test::Entry> entries{{"mimetype", ASiCE::TYPE},
+            {"META-INF/signature.p7s", "signature"}, {"META-INF/", ""}, {"folder/", ""}};
+        entries.reserve(entries.size() + count);
+        for(size_t i = 0; i < count; ++i)
+            entries.push_back({"file-" + to_string(i), "data"});
+        test::Fixture zip{span<const test::Entry>(entries)};
+        fs::remove(zip.path);
+        zip.path += ".asice";
+        if(count > 1000)
+            BOOST_CHECK_EXCEPTION(Container::openPtr(zip.save(), &cb), Exception, isDataFileCountLimit);
+        else
+            BOOST_CHECK_EXCEPTION(Container::openPtr(zip.save(), &cb), Exception, [](const Exception &e) {
+                return e.msg() == "Online validation disabled";
+            });
+    }
+}
+
+BOOST_AUTO_TEST_CASE(only_cades_signature_names_route_to_siva)
+{
+    // Refusing online validation makes a SiVa-routed open fail before any request is sent
+    struct OfflineCB final: public ContainerOpenCB {
+        bool validateOnline() const final { return false; }
+    } cb;
+
+    // META-INF/file.p7s is not a CAdES signature, so the XAdES container is opened locally
+    auto d = Container::openPtr("xades-unrelated-p7s.asice", &cb);
+    BOOST_REQUIRE(d);
+    BOOST_CHECK_EQUAL(d->mediaType(), ASiCE::TYPE);
+    BOOST_REQUIRE_EQUAL(d->dataFiles().size(), 1U);
+    BOOST_CHECK_EQUAL(d->dataFiles().front()->fileName(), "test1.txt");
+    BOOST_CHECK_EQUAL(d->signatures().size(), 1U);
+
+    BOOST_CHECK_EXCEPTION(Container::openPtr("xades-signature-p7s.asice", &cb), Exception, [](const Exception &e) {
+        return e.msg() == "Online validation disabled";
+    });
+}
+
 BOOST_AUTO_TEST_CASE(empty_supplemental_certificates_do_not_break_validation)
 {
     for(const char *file: {"keyinfo-empty-cert.asice",

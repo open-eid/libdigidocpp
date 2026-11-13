@@ -6,6 +6,7 @@
 
 #include "ZipFixture.h"
 
+#include <SiVaContainer_p.h>
 #include <util/ZipSerialize.h>
 #include <util/File.h>
 #include <zlib.h>
@@ -497,4 +498,50 @@ BOOST_AUTO_TEST_CASE(reportsWhyFileCannotBeOpenedOrCreated)
     BOOST_CHECK_EXCEPTION(ZipSerialize(created, true), Exception, [&](const Exception &e) {
         return e.msg() == "Failed to create ZIP file '" + created + "': " + missingDir;
     });
+}
+
+BOOST_AUTO_TEST_CASE(extractsOnlyReportedRootFilesForSiVa)
+{
+    Fixture fixture{{"mimetype", "application/vnd.etsi.asic-e+zip"}, {"document.txt", "signed", true, true},
+        {"unsigned.txt", "unsigned"}, {"META-INF/signature.p7s", "signature", true}, {"META-INF/", "", true, true},
+        {"nested/signed.txt", "nested", true, true}};
+    ZipSerialize reader(fixture.save(), false);
+    size_t extracted = 0;
+    extractSiVaDataFiles(reader, reader.list(), {"mimetype", "document.txt", "nested/signed.txt"}, [&](string_view file) {
+        ++extracted;
+        BOOST_CHECK_EQUAL(file, "document.txt");
+        BOOST_CHECK_EQUAL(reader.read(file)(), "signed");
+    });
+    BOOST_CHECK_EQUAL(extracted, 1U);
+}
+
+BOOST_AUTO_TEST_CASE(rejectsCorruptSkippedSiVaEntries)
+{
+    for(const char *name: {"unsigned.txt", "META-INF/signature.p7s", "META-INF/", "nested/signed.txt"})
+        for(bool compressed: {false, true})
+        {
+            Fixture fixture{{"document.txt", "signed"}, {name, "", compressed}};
+            // The local and central headers agree, but the empty entry has CRC 0.
+            fixture.patch(fixture.local[1] + 14, 1, 4);
+            fixture.patch(fixture.central[1] + 16, 1, 4);
+            ZipSerialize reader(fixture.save(), false);
+            BOOST_CHECK_THROW(extractSiVaDataFiles(reader, reader.list(), {"document.txt", "nested/signed.txt"},
+                [&](string_view file) { BOOST_CHECK_EQUAL(reader.read(file)(), "signed"); }), Exception);
+        }
+}
+
+BOOST_AUTO_TEST_CASE(rejectsLocalFilesHiddenInSkippedSiVaEntries)
+{
+    for(const char *name: {"META-INF/", "META-INF/extra.xml"})
+    {
+        Fixture fixture{{"mimetype", "application/vnd.etsi.asic-e+zip"},
+            {"META-INF/signature.p7s", "signature"}, {name, "", true, true},
+            {"document.txt", "replacement"}};
+        fixture.hideLocalFile(2, "document.txt", "original");
+
+        ZipSerialize reader(fixture.save(), false);
+        BOOST_CHECK_EQUAL(reader.read("document.txt")(), "replacement");
+        BOOST_CHECK_THROW(extractSiVaDataFiles(reader, reader.list(), {"document.txt"},
+            [&](string_view file) { BOOST_CHECK_EQUAL(reader.read(file)(), "replacement"); }), Exception);
+    }
 }
