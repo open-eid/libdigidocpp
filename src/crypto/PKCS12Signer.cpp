@@ -8,19 +8,10 @@
 #include "crypto/X509Cert.h"
 #include "util/log.h"
 
-#include <openssl/pkcs12.h>
-
-#include <algorithm>
-
 using namespace digidoc;
 using namespace std;
 
-class PKCS12Signer::Private
-{
-public:
-    X509 *cert {};
-    EVP_PKEY *key {};
-};
+struct PKCS12Signer::Private: KeyPair {};
 
 /**
  * @class digidoc::PKCS12Signer
@@ -33,30 +24,18 @@ public:
  *
  * @param path PKCS#12 file path
  * @param pass PKCS#12 file password
- * @throws Exception throws exception if the file is not found or wrong password
+ * @throws Exception throws exception if the file is not found, the password is wrong, or the file
+ * does not contain a private key with a matching certificate
  */
 PKCS12Signer::PKCS12Signer(const string &path, const string &pass)
-    : d(make_unique<Private>())
-{
-    auto bio = make_unique_ptr<BIO_free>(BIO_new_file(path.c_str(), "rb"));
-    if(!bio)
-        THROW_OPENSSLEXCEPTION("Failed to open PKCS12 certificate: %s.", path.c_str());
-    auto p12 = make_unique_ptr<PKCS12_free>(d2i_PKCS12_bio(bio.get(), nullptr));
-    if(!p12)
-        THROW_OPENSSLEXCEPTION("Failed to read PKCS12 certificate: %s.", path.c_str());
-    if(!PKCS12_parse(p12.get(), pass.c_str(), &d->key, &d->cert, nullptr))
-        THROW_OPENSSLEXCEPTION("Failed to parse PKCS12 certificate.");
-}
+    : d(make_unique<Private>(Private{loadPKCS12(path.c_str(), pass.c_str())}))
+{}
 
-PKCS12Signer::~PKCS12Signer()
-{
-    X509_free(d->cert);
-    EVP_PKEY_free(d->key);
-}
+PKCS12Signer::~PKCS12Signer() noexcept = default;
 
 X509Cert PKCS12Signer::cert() const
 {
-    return X509Cert(d->cert);
+    return X509Cert(d->cert.get());
 }
 
 vector<unsigned char> PKCS12Signer::sign(const string &method, const vector<unsigned char> &digest) const
@@ -66,10 +45,10 @@ vector<unsigned char> PKCS12Signer::sign(const string &method, const vector<unsi
     int result = 0;
     vector<unsigned char> signature;
     size_t size = 0;
-    auto ctx = make_unique_ptr<EVP_PKEY_CTX_free>(EVP_PKEY_CTX_new(d->key, nullptr));
+    auto ctx = make_unique_ptr<EVP_PKEY_CTX_free>(EVP_PKEY_CTX_new(d->key.get(), nullptr));
     if(!ctx || EVP_PKEY_sign_init(ctx.get()) <= 0)
         THROW_OPENSSLEXCEPTION("Failed to sign the digest");
-    switch(EVP_PKEY_base_id(d->key))
+    switch(EVP_PKEY_base_id(d->key.get()))
     {
     case EVP_PKEY_RSA:
     {
@@ -86,7 +65,6 @@ vector<unsigned char> PKCS12Signer::sign(const string &method, const vector<unsi
         result = EVP_PKEY_sign(ctx.get(), signature.data(), &size, digest.data(), digest.size());
         break;
     }
-#ifndef OPENSSL_NO_ECDSA
     case EVP_PKEY_EC:
     {
         if(EVP_PKEY_sign(ctx.get(), nullptr, &size, digest.data(), digest.size()) <= 0)
@@ -95,20 +73,21 @@ vector<unsigned char> PKCS12Signer::sign(const string &method, const vector<unsi
         result = EVP_PKEY_sign(ctx.get(), asn1.data(), &size, digest.data(), digest.size());
         if(result <= 0)
             break;
+        asn1.resize(size);
         auto sig = d2i<d2i_ECDSA_SIG, ECDSA_SIG_free>(asn1);
+        if(!sig)
+            THROW_OPENSSLEXCEPTION("Failed to decode the ECDSA signature");
         const BIGNUM *r = nullptr, *s = nullptr;
         ECDSA_SIG_get0(sig.get(), &r, &s);
-        auto r_len = size_t(BN_num_bytes(r));
-        auto s_len = size_t(BN_num_bytes(s));
-        auto keyLen = max(r_len, s_len);
-        signature.resize(keyLen * 2);
-        if(BN_bn2bin(r, &signature[keyLen - r_len]) <= 0)
+        // RFC 9231 section 2.3.6: r and s are each padded to the curve order size
+        const auto half = size_t(EVP_PKEY_bits(d->key.get()) + 7) / 8;
+        signature.resize(half * 2);
+        if(BN_bn2binpad(r, signature.data(), int(half)) <= 0)
             THROW("Error copying signature 'r' value to buffer");
-        if(BN_bn2bin(s, &signature[keyLen*2 - s_len]) <= 0)
+        if(BN_bn2binpad(s, signature.data() + half, int(half)) <= 0)
             THROW("Error copying signature 's' value to buffer");
         break;
     }
-#endif
     default: THROW("Unsupported private key");
     }
     if(result != 1)

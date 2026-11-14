@@ -8,6 +8,7 @@
 #include "util/memory.h"
 
 #include <openssl/err.h>
+#include <openssl/pkcs12.h>
 
 namespace digidoc
 {
@@ -64,5 +65,30 @@ class OpenSSLException : public Exception
 };
 
 #define THROW_OPENSSLEXCEPTION(...) throw OpenSSLException(EXCEPTION_PARAMS(__VA_ARGS__))
+
+struct KeyPair
+{
+    unique_free_d<X509_free> cert;
+    unique_free_d<EVP_PKEY_free> key;
+};
+
+[[nodiscard]]
+inline KeyPair loadPKCS12(const char *path, const char *pass)
+{
+    auto bio = make_unique_ptr<BIO_free>(BIO_new_file(path, "rb"));
+    if(!bio)
+        THROW_OPENSSLEXCEPTION("Failed to open PKCS12 certificate: %s.", path);
+    auto p12 = make_unique_ptr<PKCS12_free>(d2i_PKCS12_bio(bio.get(), nullptr));
+    if(!p12)
+        THROW_OPENSSLEXCEPTION("Failed to read PKCS12 certificate: %s.", path);
+    X509 *cert {};
+    EVP_PKEY *key {};
+    if(!PKCS12_parse(p12.get(), pass, &key, &cert, nullptr))
+        THROW_OPENSSLEXCEPTION("Failed to parse PKCS12 certificate.");
+    KeyPair result{make_unique_ptr<X509_free>(cert), make_unique_ptr<EVP_PKEY_free>(key)};
+    if(!result.cert || !result.key)
+        THROW("PKCS12 file does not contain a private key with a matching certificate: %s.", path);
+    return result;
+}
 
 }
