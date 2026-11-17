@@ -39,6 +39,27 @@
       }
     },
     {
+      "name": "fuzz",
+      "displayName": "Fuzzers",
+      "description": "Fuzz targets with LLVM Clang, libFuzzer, AddressSanitizer and UndefinedBehaviorSanitizer",
+      "inherits": "default",
+      "condition": {
+        "type": "notEquals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "BUILD_FUZZERS": "YES",
+        "BUILD_TOOLS": "NO",
+        "CMAKE_DISABLE_FIND_PACKAGE_SWIG": "YES",
+        "CMAKE_DISABLE_FIND_PACKAGE_Boost": "YES",
+        "CMAKE_DISABLE_FIND_PACKAGE_Doxygen": "YES"
+      }
+    },
+    {
       "name": "macos",
       "description": "This macos build is only available on macOS",
       "inherits": "default",
@@ -74,6 +95,27 @@
         "CMAKE_CXX_COMPILER": "$env{LLVM}/bin/clang++",
         "CMAKE_OSX_SYSROOT": "macosx",
         "CMAKE_OSX_ARCHITECTURES": "arm64"
+      }
+    },
+    {
+      "name": "fuzz-macos",
+      "displayName": "Fuzzers (macOS)",
+      "description": "arm64 fuzz targets with Homebrew LLVM (brew install llvm); run from the build tree, do not install",
+      "inherits": ["macos", "fuzz"],
+      "environment": {
+        "LLVM": "/opt/homebrew/opt/llvm",
+        "LLVM_LDFLAGS": "-L$env{LLVM}/lib/c++ -L$env{LLVM}/lib/unwind -Wl,-rpath,$env{LLVM}/lib/c++ -Wl,-rpath,$env{LLVM}/lib/unwind -lunwind"
+      },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "$env{LLVM}/bin/clang",
+        "CMAKE_CXX_COMPILER": "$env{LLVM}/bin/clang++",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_OSX_SYSROOT": "macosx",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "",
+        "CMAKE_EXE_LINKER_FLAGS": "$env{LLVM_LDFLAGS}",
+        "CMAKE_SHARED_LINKER_FLAGS": "$env{LLVM_LDFLAGS}",
+        "CMAKE_MODULE_LINKER_FLAGS": "$env{LLVM_LDFLAGS}"
       }
     },
     {
@@ -206,6 +248,16 @@
       "configurePreset": "asan"
     },
     {
+      "name": "fuzz",
+      "configurePreset": "fuzz",
+      "targets": ["ZipSerializeFuzzer", "ZipSerializeDiffFuzzer"]
+    },
+    {
+      "name": "fuzz-macos",
+      "configurePreset": "fuzz-macos",
+      "inherits": "fuzz"
+    },
+    {
       "name": "macos",
       "configurePreset": "macos"
     },
@@ -266,6 +318,21 @@
       "environment": {
         "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
       }
+    },
+    {
+      "name": "fuzz",
+      "configurePreset": "fuzz",
+      "inherits": "default",
+      "filter": {
+        "include": {
+          "name": "^ZipSerialize(Diff)?FuzzerCorpus$"
+        }
+      }
+    },
+    {
+      "name": "fuzz-macos",
+      "configurePreset": "fuzz-macos",
+      "inherits": "fuzz"
     },
     {
       "name": "macos",

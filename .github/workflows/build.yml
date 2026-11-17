@@ -229,6 +229,20 @@ jobs:
       with:
         name: ${{ matrix.dist }}_${{ matrix.ver }}_${{ matrix.arch }}
         path: libdigidocpp*.*
+  fuzz:
+    name: Fuzz corpus regression
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v6
+    - name: Install dependencies
+      run: sudo apt update -qq && sudo apt install --no-install-recommends -y clang libclang-rt-18-dev ninja-build ${UBUNTU_DEPS}
+    - name: Build
+      run: |
+        cmake --preset fuzz
+        cmake --build --preset fuzz
+    - name: Replay corpus
+      run: ctest --preset fuzz
   windows-tools:
     name: Prepare Windows tools
     runs-on: windows-2025-vs2026

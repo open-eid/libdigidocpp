@@ -167,3 +167,8 @@ find_package(Boost COMPONENTS unit_test_framework QUIET)
 if(TARGET Boost::unit_test_framework)
     add_subdirectory(test)
 endif()
+
+option(BUILD_FUZZERS "Build libFuzzer targets (requires LLVM Clang)" OFF)
+if(BUILD_FUZZERS)
+    add_subdirectory(test/fuzz)
+endif()

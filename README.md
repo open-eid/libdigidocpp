@@ -248,6 +248,50 @@ inherits `asan-macos` and sets `"environment": {"LLVM": "<llvm prefix>"}`.
 ### Examples
 [examples/README.md](examples/README.md)
 
+### Fuzzing
+
+`-DBUILD_FUZZERS=ON` builds `ZipSerializeFuzzer` and
+`ZipSerializeDiffFuzzer`, libFuzzer targets for the ZIP reader.
+They require LLVM Clang with libFuzzer: use Linux (for example Ubuntu with
+`clang` and `libclang-rt-18-dev`), or Homebrew LLVM on macOS. Apple Clang
+does not ship libFuzzer.
+
+        cmake --preset fuzz
+        cmake --build --preset fuzz
+        ctest --preset fuzz
+        mkdir corpus && cp test/fuzz/corpus/* corpus/
+        build/fuzz/test/fuzz/ZipSerializeFuzzer -dict=test/fuzz/zip.dict \
+            -max_total_time=600 corpus
+
+On macOS, use the `fuzz-macos` configure, build and test presets instead.
+They use Homebrew LLVM (`brew install llvm`), build for arm64 and put the
+executables under `build/fuzz-macos/test/fuzz`. These development builds use
+the compiler's default macOS deployment target rather than the release
+minimum.
+
+`test/fuzz/corpus` contains small inputs retained for their distinct code
+coverage, including malformed ZIP data. CI replays it on every push
+(`ctest --preset fuzz`) with a 10-second timeout per input; it does not
+search for new inputs. Add each input that exposed a fixed bug to
+`test/fuzz/corpus` so the replay keeps covering it.
+
+`ZipSerializeFuzzer` checks for crashes, sanitizer failures and hangs while
+reading every entry. `ZipSerializeDiffFuzzer` also compares fully read
+archives against an independent walk of the local headers. Entry names,
+uncompressed lengths and SHA-256 content hashes must match, including the
+number of occurrences of each entry; their order may differ.
+
+The streaming oracle models a subset of Java's `ZipInputStream`; it is not
+the Java implementation. It compares raw ZIP filename bytes and supports
+stored and deflated entries, including data descriptors and local ZIP64
+size fields. ZIP64 descriptor selection follows current OpenJDK; older
+Java releases can differ. Its aggregate uncompressed-output limit is 64 MiB.
+Invalid, unsupported and limit-exceeding results are inconclusive. They do
+not prove that Java or SiVa would reject the input. Confirm newly found
+differences with actual Java `ZipInputStream` and `ZipFile` readers before
+reporting them.
+The corpus includes synthetic hidden-entry cases to exercise these checks.
+
 ## Support
 Official builds are provided through official distribution point [id.ee](https://www.id.ee/en/id-software/id-software-computers/installing-digidoc4-application). If you want support, you need to be using official builds. Contact our support via [www.id.ee](https://www.id.ee) for assistance.
 
