@@ -25,22 +25,30 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Native commands report failure only through their exit code
+function Invoke-Checked([scriptblock]$command) {
+  & $command
+  if($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+  }
+}
+
 Try {
   & wix > $null
 }
 Catch {
-  & dotnet tool install -g --version 7.0.0 wix
+  Invoke-Checked { & dotnet tool install -g --version 7.0.0 wix }
 }
 
 if($acceptWixEULA) {
-  & wix eula accept wix7
+  Invoke-Checked { & wix eula accept wix7 }
 }
-& wix extension add -g WixToolset.UI.wixext/7.0.0
+Invoke-Checked { & wix extension add -g WixToolset.UI.wixext/7.0.0 }
 
 if(!(Test-Path -Path $vcpkg)) {
   $vcpkg = "$libdigidocpp\vcpkg"
-  & $git clone https://github.com/microsoft/vcpkg $vcpkg
-  & $vcpkg\bootstrap-vcpkg.bat
+  Invoke-Checked { & $git clone https://github.com/microsoft/vcpkg $vcpkg }
+  Invoke-Checked { & $vcpkg\bootstrap-vcpkg.bat }
 }
 
 $cmakeext = @()
@@ -70,21 +78,21 @@ $env:PLATFORM = $platform
 $env:VCPKG_ROOT = $vcpkg
 
 Push-Location $libdigidocpp
-& $cmake --fresh --preset windows "-GNinja Multi-Config" $cmakeext "-DCMAKE_INSTALL_PREFIX=$installdir" "-DSIGNCERT=$sign"
+Invoke-Checked { & $cmake --fresh --preset windows "-GNinja Multi-Config" $cmakeext "-DCMAKE_INSTALL_PREFIX=$installdir" "-DSIGNCERT=$sign" }
 foreach($type in @("Debug", "RelWithDebInfo")) {
-  & $cmake --build --preset windows --config $type --target $target
+  Invoke-Checked { & $cmake --build --preset windows --config $type --target $target }
   if($boost) {
-    & (Join-Path (Split-Path (Get-Command $cmake).Source) "ctest.exe") --preset windows --build-config $type
+    Invoke-Checked { & (Join-Path (Split-Path (Get-Command $cmake).Source) "ctest.exe") --preset windows --build-config $type }
   }
-  & $cmake --build --preset windows --config $type --target install
+  Invoke-Checked { & $cmake --build --preset windows --config $type --target install }
 }
 Pop-Location
 
 if($sign) {
-  & signtool.exe sign /a /v /s MY /n "$sign" /fd SHA256 /du https://installer.id.ee `
+  Invoke-Checked { & signtool.exe sign /a /v /s MY /n "$sign" /fd SHA256 /du https://installer.id.ee `
     /tr http://timestamp.digicert.com /td SHA256 `
     $vcpkg_installed_platform/$vcpkg_triplet/bin/*.dll `
-    $vcpkg_installed_platform/$vcpkg_triplet/debug/bin/*.dll
+    $vcpkg_installed_platform/$vcpkg_triplet/debug/bin/*.dll }
 }
 
 $docLocation = "$installdir/share/doc/libdigidocpp"
@@ -92,16 +100,16 @@ if (Test-Path -Path $docLocation -PathType Container) {
   $wixext += "-d", "docLocation=$docLocation"
 }
 
-& wix build -nologo -arch $platform -out $msi_name $wixext `
+Invoke-Checked { & wix build -nologo -arch $platform -out $msi_name $wixext `
   -ext WixToolset.UI.wixext `
   -bv "WixUIBannerBmp=$libdigidocpp/banner.bmp" `
   -bv "WixUIDialogBmp=$libdigidocpp/dlgbmp.bmp" `
   -d "ICON=$libdigidocpp/ID.ico" `
   -d "vcpkg=$vcpkg_installed_platform/$vcpkg_triplet" `
   -d "libdigidocpp=$installdir" `
-  $libdigidocpp\libdigidocpp.wxs
+  $libdigidocpp\libdigidocpp.wxs }
 
 if($sign) {
-  & signtool.exe sign /a /v /s MY /n "$sign" /fd SHA256 /du https://installer.id.ee `
-    /tr http://timestamp.digicert.com /td SHA256 "$msi_name"
+  Invoke-Checked { & signtool.exe sign /a /v /s MY /n "$sign" /fd SHA256 /du https://installer.id.ee `
+    /tr http://timestamp.digicert.com /td SHA256 "$msi_name" }
 }
