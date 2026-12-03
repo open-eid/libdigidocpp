@@ -17,12 +17,14 @@ else()
     set(BOOST_TEST Boost::unit_test_framework)
 endif()
 add_executable(unittests libdigidocpp_boost.cpp Responder.cpp Responder.h ../src/util/ZipSerialize.cpp)
+add_executable(SiVaTests SiVaTests.cpp ../src/crypto/TS.cpp ../src/crypto/X509CertStore.cpp ../src/util/ZipSerialize.cpp)
 add_executable(TSLTests TSLTests.cpp)
 add_executable(ConnectTests ConnectTests.cpp)
 add_executable(X509CertStoreTests X509CertStoreTests.cpp ../src/crypto/X509CertStore.cpp)
 add_executable(OCSPTests OCSPTests.cpp Responder.cpp Responder.h ../src/crypto/OCSP.cpp ../src/crypto/X509CertStore.cpp)
 add_executable(ZipSerializeTests ZipSerializeTests.cpp ../src/util/ZipSerialize.cpp)
 target_link_libraries(unittests digidocpp digidocpp_tsl ${BOOST_TEST} ZLIB::ZLIB minizip)
+target_link_libraries(SiVaTests digidocpp digidocpp_tsl ${BOOST_TEST} ZLIB::ZLIB minizip ${CMAKE_DL_LIBS})
 target_link_libraries(TSLTests digidocpp digidocpp_tsl ${BOOST_TEST})
 target_link_libraries(ConnectTests digidocpp digidocpp_tsl ${BOOST_TEST} ZLIB::ZLIB)
 target_link_libraries(X509CertStoreTests digidocpp digidocpp_tsl ${BOOST_TEST} ${CMAKE_DL_LIBS})
@@ -40,7 +42,7 @@ if(NOT IOS AND NOT ANDROID)
     target_link_libraries(unittests ${CMAKE_DL_LIBS})
 endif()
 if(WIN32)
-    set_target_properties(unittests TSLTests ConnectTests X509CertStoreTests OCSPTests ZipSerializeTests PROPERTIES COMPILE_FLAGS "/bigobj")
+    set_target_properties(unittests SiVaTests TSLTests ConnectTests X509CertStoreTests OCSPTests ZipSerializeTests PROPERTIES COMPILE_FLAGS "/bigobj")
     target_link_libraries(unittests ws2_32)
     target_link_libraries(OCSPTests ws2_32)
 endif()
@@ -53,6 +55,10 @@ add_test(NAME ConnectTests
     WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>
 )
 set_tests_properties(unittests ConnectTests PROPERTIES TIMEOUT 600)
+add_test(NAME SiVaTests
+    COMMAND SiVaTests
+    WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>
+)
 add_test(NAME X509CertStoreTests
     COMMAND X509CertStoreTests
     WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>

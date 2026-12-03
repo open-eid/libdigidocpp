@@ -260,6 +260,8 @@ vector<TSAInfo> Signature::ArchiveTimeStamps() const {
 struct Signature::Validator::Private
 {
     Status result = Valid;
+    bool checkQualification = false;
+    bool retrying = false;
     std::string diagnostics;
     std::vector<Exception::ExceptionCode> warnings;
 };
@@ -314,7 +316,7 @@ Signature::Validator::Validator(const Signature *s, bool includeWarningDiagnosti
     {
         parseException(e, includeWarningDiagnostics);
     }
-    if(d->result == Unknown)
+    if(d->checkQualification)
     {
         try
         {
@@ -323,6 +325,7 @@ Signature::Validator::Validator(const Signature *s, bool includeWarningDiagnosti
         }
         catch(const Exception &e)
         {
+            d->retrying = true;
             parseException(e, includeWarningDiagnostics);
         }
     }
@@ -364,10 +367,13 @@ void Signature::Validator::parseException(const Exception &e, bool includeWarnin
         case Exception::MimeTypeWarning:
         case Exception::GeneralWarning:
             warning = true;
-            d->warnings.push_back(child.code());
+            if(!d->retrying)
+                d->warnings.push_back(child.code());
             d->result = std::max(d->result, Warning);
             break;
         case Exception::CertificateIssuerMissing:
+            d->checkQualification = true;
+            [[fallthrough]];
         case Exception::CertificateUnknown:
         case Exception::OCSPResponderMissing:
         case Exception::OCSPCertMissing:
@@ -376,7 +382,7 @@ void Signature::Validator::parseException(const Exception &e, bool includeWarnin
         default:
             d->result = std::max(d->result, Invalid);
         }
-        if(includeWarningDiagnostics || !warning)
+        if(!warning || (includeWarningDiagnostics && !d->retrying))
             d->diagnostics += child.msg() + "\n";
         if(!child.causes().empty())
             parseException(child, includeWarningDiagnostics);
