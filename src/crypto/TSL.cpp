@@ -10,11 +10,13 @@
 #include "util/DateTime.h"
 #include "util/File.h"
 
+#include <openssl/crypto.h>
+
 #include <array>
 #include <charconv>
 #include <chrono>
 #include <fstream>
-#include <future>
+#include <thread>
 
 using namespace digidoc;
 using namespace digidoc::util;
@@ -186,29 +188,31 @@ vector<TSL::Service> TSL::parse(const string &url, const vector<X509Cert> &certs
     if(pointers.empty())
         return tsl.services();
 
-    vector< future< vector<TSL::Service> > > futures;
-    for(const TSL::Pointer &p: pointers)
+    vector<vector<Service>> results;
+    results.reserve(pointers.size());
     {
-        if(!File::fileExists(cache + "/" + p.territory + ".xml"))
-            continue;
-        futures.push_back(async(launch::async, [p, cache] noexcept -> vector<TSL::Service> {
-            try {
-                return parse(p.location, p.certs, cache, p.territory + ".xml");
-            }
-            catch(const Exception &e)
-            {
-                debugException(e);
-                ERR("TSL %s Failed to validate list", p.territory.c_str());
-                return {};
-            }
-        }));
+        vector<jthread> threads;
+        for(const TSL::Pointer &p: pointers)
+        {
+            if(!File::fileExists(cache + "/" + p.territory + ".xml"))
+                continue;
+            threads.emplace_back([&p, &cache, &services = results.emplace_back()] noexcept {
+                try {
+                    services = parse(p.location, p.certs, cache, p.territory + ".xml");
+                }
+                catch(const Exception &e)
+                {
+                    debugException(e);
+                    ERR("TSL %s Failed to validate list", p.territory.c_str());
+                }
+                xmlResetLastError();
+                OPENSSL_thread_stop();
+            });
+        }
     }
     vector<Service> list;
-    for(auto &f: futures)
-    {
-        vector<Service> services = f.get();
+    for(auto &services: results)
         list.insert(list.end(), make_move_iterator(services.begin()), make_move_iterator(services.end()));
-    }
     return list;
 }
 

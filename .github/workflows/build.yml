@@ -11,18 +11,15 @@ env:
   # Required dependencies (does not include packaging and optional dependencies)
   FEDORA_DEPS: cmake gcc-c++ libtool-ltdl-devel libxml2-devel minizip-ng-compat-devel zlib-devel xmlsec1-openssl-devel
   UBUNTU_DEPS: cmake libxml2-dev libxmlsec1-dev zlib1g-dev
+  # Update with the versions and checksums in the windows-tools job
+  WINDOWS_TOOLS: windows-tools-python-3.13.17-doxygen-1.18.0-swig-4.5.1
 jobs:
   macos:
     name: Build on macOS for ${{ matrix.target }}
     runs-on: xcode-27
     strategy:
       matrix:
-        include:
-        - target: macos
-        - target: iphoneos
-          triplet: arm64-ios
-        - target: iphonesimulator
-          triplet: arm64-x64-ios-simulator
+        target: [macos, iphoneos, iphonesimulator]
     steps:
     - name: Checkout
       uses: actions/checkout@v6
@@ -44,12 +41,17 @@ jobs:
       with:
         path: cache
         key: ${{ matrix.target }}-${{ hashFiles('prepare_osx_build_environment.sh') }}
+    - &runner-image
+      name: Runner image version
+      id: image
+      shell: bash
+      run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
     - name: Cache vcpkg
       if: matrix.target != 'macos'
       uses: actions/cache@v5
       with:
         path: ${{ github.workspace }}/vcpkg_cache
-        key: vcpkg-${{ matrix.target }}-${{ hashFiles('vcpkg.json') }}
+        key: vcpkg-${{ matrix.target }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*.cmake') }}-${{ steps.image.outputs.version }}
     - name: Build openssl
       if: matrix.target == 'macos' && steps.cache.outputs.cache-hit != 'true'
       run: ./prepare_osx_build_environment.sh openssl ${{ matrix.target }}
@@ -80,8 +82,8 @@ jobs:
         cmake --build --preset ${{ matrix.target }}
         cmake --build --preset ${{ matrix.target }} --target install/strip
         mkdir -p libdigidocpp.${{ matrix.target }}/include
-        cp build/${{ matrix.target }}/vcpkg_installed/${{ matrix.triplet }}/lib/{libcrypto,libssl}.a libdigidocpp.${{ matrix.target }}/lib/
-        cp -r build/${{ matrix.target }}/vcpkg_installed/${{ matrix.triplet }}/include/openssl libdigidocpp.${{ matrix.target }}/include/
+        cp build/${{ matrix.target }}/vcpkg_installed/*ios*/lib/{libcrypto,libssl}.a libdigidocpp.${{ matrix.target }}/lib/
+        cp -r build/${{ matrix.target }}/vcpkg_installed/*ios*/include/openssl libdigidocpp.${{ matrix.target }}/include/
         zip -q -r libdigidocpp.${{ matrix.target }}.zip libdigidocpp.${{ matrix.target }}
     - name: Test on iOS Simulator
       if: matrix.target == 'iphonesimulator'
@@ -103,28 +105,22 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        include:
-        - target: androidarm
-          triplet: arm-neon-android
-        - target: androidarm64
-          triplet: arm64-android
-        - target: androidx86_64
-          triplet: x64-android
+        target: [androidarm, androidarm64, androidx86_64]
     steps:
     - name: Checkout
       uses: actions/checkout@v6
+    - *runner-image
     - name: Cache vcpkg
       uses: actions/cache@v5
       with:
         path: ${{ github.workspace }}/vcpkg_cache
-        key: vcpkg-${{ matrix.target }}-${{ hashFiles('vcpkg.json') }}
+        key: vcpkg-${{ matrix.target }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*.cmake') }}-${{ steps.image.outputs.version }}
     - name: Build
       env:
         VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg_cache,readwrite
       run: |
         export VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT
         export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
-        export ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME
         cmake --preset ${{ matrix.target }} "-GUnix Makefiles" -DCMAKE_BUILD_TYPE=RelWithDebInfo
         cmake --build --preset ${{ matrix.target }}
         cmake --build --preset ${{ matrix.target }} --target install/strip
@@ -142,7 +138,7 @@ jobs:
     container: fedora:${{ matrix.container }}
     strategy:
       matrix:
-        container: [43, 44, 45, rawhide]
+        container: [44, 45, rawhide]
     steps:
     - name: Install Deps
       run: |
@@ -176,6 +172,11 @@ jobs:
           { dist: debian, ver: 'bookworm', arch: amd64, java: 17 },
           { dist: debian, ver: 'trixie', arch: amd64, java: 21 },
         ]
+        exclude:
+        - ver: '22.04'
+          arch: arm64
+        - ver: '24.04'
+          arch: arm64
     env:
       DEBIAN_FRONTEND: noninteractive
       DEBFULLNAME: github-actions
@@ -208,24 +209,57 @@ jobs:
       with:
         name: ${{ matrix.dist }}_${{ matrix.ver }}_${{ matrix.arch }}
         path: libdigidocpp*.*
-  python:
-    name: Setup Python for Windows
+  windows-tools:
+    name: Prepare Windows tools
     runs-on: windows-2025-vs2026
     steps:
-    - name: Install Python
-      run: |
-        winget install --silent --accept-source-agreements --accept-package-agreements 9NQ7512CXL7T
-        & "$env:LOCALAPPDATA\Microsoft\WindowsApps\py.exe" install --target=.\python\x86 3.13-32
-        & "$env:LOCALAPPDATA\Microsoft\WindowsApps\py.exe" install --target=.\python\x64 3.13-64
-        & "$env:LOCALAPPDATA\Microsoft\WindowsApps\py.exe" install --target=.\python\arm64 3.13-arm64
-    - name: Upload Python
-      uses: actions/upload-artifact@v7
+    - name: Cache tools
+      id: tools
+      uses: actions/cache@v5
       with:
-        name: python
-        path: python/
+        path: &windows-tools |
+          python/
+          doxygen/
+          swig/
+        key: ${{ env.WINDOWS_TOOLS }}
+        lookup-only: true
+    - name: Download Python
+      if: steps.tools.outputs.cache-hit != 'true'
+      run: |
+        $version = '3.13.17'
+        foreach($p in @(
+          @{ arch = 'x86'; file = "python-$version-win32.zip"; sha256 = 'e1c2384cb7103639f74a04ded039399351ae1a94287511cb9e7dd7ddc9b86b93' },
+          @{ arch = 'x64'; file = "python-$version-amd64.zip"; sha256 = 'b26ca4b4ee51e157836049934d2b8eabd55939be296f3130254251b6df96ec2f' },
+          @{ arch = 'arm64'; file = "python-$version-arm64.zip"; sha256 = '43b2c7f1c74bdbe4523e93ff9107d5a4506fb89c9440407323ba39e437ae459f' }
+        )) {
+          curl.exe -fsSL --retry 5 -o "$($p.file)" "https://www.python.org/ftp/python/$version/$($p.file)"
+          if((Get-FileHash "$($p.file)" -Algorithm SHA256).Hash -ne $p.sha256) {
+            throw "$($p.file) checksum mismatch"
+          }
+          New-Item -ItemType Directory "python/$($p.arch)" | Out-Null
+          tar -xf "$($p.file)" -C "python/$($p.arch)"
+        }
+    - name: Download Doxygen
+      if: steps.tools.outputs.cache-hit != 'true'
+      run: |
+        curl.exe -fsSL --retry 5 -o doxygen.zip https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0.windows.x64.bin.zip
+        if((Get-FileHash doxygen.zip -Algorithm SHA256).Hash -ne 'e84f54cfd49ef06b0b16536056dbec0c496323de28abcce53a4269463de35eaf') {
+          throw 'doxygen.zip checksum mismatch'
+        }
+        New-Item -ItemType Directory doxygen
+        tar -xf doxygen.zip -C doxygen doxygen.exe libclang.dll
+    - name: Download SWIG
+      if: steps.tools.outputs.cache-hit != 'true'
+      run: |
+        curl.exe -fsSL --retry 5 -o swigwin.zip https://sourceforge.net/projects/swig/files/swigwin/swigwin-4.5.1/swigwin-4.5.1.zip/download
+        if((Get-FileHash swigwin.zip -Algorithm SHA256).Hash -ne '6a8662c063ba4d1e72beaecef24da4af3d631d73ffdde958fb42aa50fdefb962') {
+          throw 'swigwin.zip checksum mismatch'
+        }
+        tar -xf swigwin.zip swigwin-4.5.1/swig.exe swigwin-4.5.1/Lib
+        Rename-Item swigwin-4.5.1 swig
   windows:
     name: Build on Windows
-    needs: python
+    needs: windows-tools
     runs-on: ${{ matrix.toolset == '143' && 'windows-2022' || 'windows-2025-vs2026' }}
     strategy:
       matrix:
@@ -247,6 +281,7 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v6
+    - *runner-image
     - name: Cache vcpkg and WiX
       uses: actions/cache@v5
       with:
@@ -254,25 +289,14 @@ jobs:
           ${{ github.workspace }}/vcpkg_cache
           ~/.dotnet/tools
           ~/.wix
-        key: vcpkg-${{ matrix.toolset }}-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}-wix-7.0.0
-    - name: Setup winget
-      if: matrix.toolset == '143'
-      shell: powershell
-      run: |
-        Invoke-WebRequest -Uri https://raw.githubusercontent.com/asheroto/winget-install/refs/tags/5.3.6/winget-install.ps1 -OutFile winget-install.ps1
-        .\winget-install.ps1 -Force
-        $winget = (Get-Command winget -ErrorAction SilentlyContinue).Source
-        if (-not $winget) {
-            $winget = Get-Item "C:\Program Files\WindowsApps\Microsoft.DesktopAppInstaller_*\winget.exe" | Select-Object -Last 1
-        }
-        Add-Content $env:GITHUB_PATH (Split-Path $winget)
-    - name: Install dependencies
-      run: winget install --silent --accept-source-agreements --accept-package-agreements swig doxygen
-    - name: Download Python
-      uses: actions/download-artifact@v8
+        key: vcpkg-${{ matrix.toolset }}-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}-${{ steps.image.outputs.version }}-wix-7.0.0
+    - &restore-tools
+      name: Restore tools
+      uses: actions/cache/restore@v5
       with:
-        name: python
-        path: python/
+        path: *windows-tools
+        key: ${{ env.WINDOWS_TOOLS }}
+        fail-on-cache-miss: true
     - uses: actions/setup-java@v6
       with:
         distribution: 'temurin'
@@ -281,12 +305,11 @@ jobs:
       env:
         VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg_cache,readwrite
       run: |
-        $swig = (Get-Item "$env:LOCALAPPDATA\Microsoft\WinGet\Links\swig.exe").Target
         $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
         & "$vsPath\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.setenv }} "&&" pwsh build.ps1 `
           -vcpkg "C:/vcpkg" `
-          -swig $swig `
-          -doxygen "C:/Program files/doxygen/bin/doxygen.exe" `
+          -swig ${{ github.workspace }}/swig/swig.exe `
+          -doxygen ${{ github.workspace }}/doxygen/doxygen.exe `
           -boost `
           -python ${{ github.workspace }}/python `
           -acceptWixEULA
@@ -297,7 +320,7 @@ jobs:
         path: ./*.msi
   static:
     name: Static build on Windows
-    needs: python
+    needs: windows-tools
     runs-on: windows-2025-vs2026
     env:
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg_cache,readwrite
@@ -307,27 +330,21 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v6
+    - *runner-image
     - name: Cache vcpkg
       uses: actions/cache@v5
       with:
         path: ${{ github.workspace }}/vcpkg_cache
-        key: vcpkg-static-${{ env.PLATFORM }}-${{ hashFiles('vcpkg.json') }}
-    - name: Install dependencies
-      run: winget install --silent --accept-source-agreements --accept-package-agreements swig
-    - name: Download Python
-      uses: actions/download-artifact@v8
-      with:
-        name: python
-        path: python/
+        key: vcpkg-static-${{ env.PLATFORM }}-${{ hashFiles('vcpkg.json') }}-${{ steps.image.outputs.version }}
+    - *restore-tools
     - uses: actions/setup-java@v5
       with:
         distribution: 'temurin'
         java-version: '17'
     - name: Build
       run: |
-        $swig = (Get-Item "$env:LOCALAPPDATA\Microsoft\WinGet\Links\swig.exe").Target
         cmake --preset windows-static `
-          -DSWIG_EXECUTABLE="$swig" `
+          -DSWIG_EXECUTABLE="${{ github.workspace }}/swig/swig.exe" `
           -DPython3_ROOT_DIR="${{ github.workspace }}/python/x64"
         cmake --build --preset windows-static
         ctest --preset windows-static
@@ -405,7 +422,7 @@ jobs:
   codeql:
     name: Run CodeQL tests
     if: github.repository == 'open-eid/libdigidocpp'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       security-events: write
     steps:
