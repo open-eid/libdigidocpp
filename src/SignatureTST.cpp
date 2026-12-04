@@ -27,12 +27,14 @@ constexpr const char* TST_MIMETYPE {"application/vnd.etsi.timestamp-token"};
 
 struct SignatureTST::Data {
     string name, mime, data;
+    bool manifest = false;
     unique_ptr<map<string, vector<unsigned char>>> cache = make_unique<map<string, vector<unsigned char>>>();
 
-    Data(string _name, string _mime, string _data)
+    Data(string _name, string _mime, string _data, bool _manifest = false)
         : name(std::move(_name))
         , mime(std::move(_mime))
         , data(std::move(_data))
+        , manifest(_manifest)
     {}
 
     Digest digest(Digest digest = {}) const
@@ -58,26 +60,38 @@ SignatureTST::SignatureTST(bool manifest, const ZipSerialize &z, ASiC_S *asicSDo
     if(manifest)
     {
         auto schema = util::File::path(Conf::instance()->xsdPath(), "en_31916201v010101.xsd");
+        auto referenced = [this](string_view name) {
+            return name == "META-INF/timestamp.tst" ||
+                any_of(metadata, [name](const Data &d) { return d.name == name; });
+        };
         string file = "META-INF/ASiCArchiveManifest.xml";
         string mime = "text/xml";
         while(!file.empty()) {
+            if(referenced(file))
+                THROW("Archive manifest '%s' is referenced more than once", file.c_str());
             stringstream xml(z.read(file).operator string());
             XMLDocument doc = XMLDocument::openStream(xml, {"ASiCManifest", ASiContainer::ASIC_NS});
             XMLSchema::validate(schema, doc);
             auto ref = doc/"SigReference";
             string uri = util::File::fromUriPath(ref["URI"]);
-            metadata.emplace_back(std::move(file), std::move(mime), xml.str());
+            metadata.emplace_back(std::move(file), std::move(mime), xml.str(), true);
+            if(referenced(uri))
+                THROW("Archive time-stamp '%s' is referenced more than once", uri.c_str());
             auto refData = z.read(uri);
             metadata.emplace_back(std::move(uri), string(ref["MimeType"]), std::move(refData));
             file.clear();
 
             for(auto ref = doc/"DataObjectReference"; ref; ref++)
             {
-                if(ref["Rootfile"] == "true")
-                {
-                    file = util::File::fromUriPath(ref["URI"]);
-                    mime = ref["MimeType"];
-                }
+                if(const auto rootfile = trim(ref["Rootfile"]);
+                    rootfile != "true" && rootfile != "1")
+                    continue;
+                if(!file.empty())
+                    THROW("Archive manifest contains more than one Rootfile reference");
+                file = util::File::fromUriPath(ref["URI"]);
+                if(file.empty())
+                    THROW("Archive manifest contains a Rootfile reference with an empty URI");
+                mime = ref["MimeType"];
             }
         }
     }
@@ -158,7 +172,7 @@ void SignatureTST::extendSignatureProfile(Signer *signer)
         data.append(buf, size);
         return size;
     }, true);
-    auto i = metadata.insert(metadata.cbegin(), {"META-INF/ASiCArchiveManifest.xml", "text/xml", std::move(data)});
+    auto i = metadata.insert(metadata.cbegin(), {"META-INF/ASiCArchiveManifest.xml", "text/xml", std::move(data), true});
     vector<unsigned char> der = TS(CONF(TSUrlArchive), CONF(TSCertsArchive), i->digest(), signer->userAgent());
     metadata.insert(next(i), {std::move(tstName), TST_MIMETYPE, string{der.cbegin(), der.cend()}});
 }
@@ -230,7 +244,7 @@ void SignatureTST::validate() const
         vector<string> list {file->fileName()};
         for(auto i = metadata.crbegin(); i != metadata.crend(); ++i)
         {
-            if(i->mime != "text/xml")
+            if(!i->manifest)
                 continue;
             istringstream is(i->data);
             XMLDocument doc = XMLDocument::openStream(is, {"ASiCManifest", ASiContainer::ASIC_NS});
