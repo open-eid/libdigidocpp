@@ -28,6 +28,9 @@ public:
 
     void addIssuer(X509 *issuer);
     void setStatus(X509 *cert, int status);
+    void setOCSPSigner(KeyPair signer, bool embedCert = true, bool pss = false);
+    void setExtraStatus(X509 *cert, X509 *issuer);
+    const std::string &port() const { return portNumber; }
     const std::string &tsaUrl() const { return tsa; }
     const std::string &ocspUrl() const { return ocsp; }
 
@@ -45,12 +48,15 @@ private:
 
     unique_free_d<TS_RESP_CTX_free> ctx;
     KeyPair ocspSigner;
+    unsigned long ocspSignFlags = 0;
+    bool ocspPSS = false;
     std::vector<unique_free_d<X509_free>> issuers;
     std::vector<CertStatus> statuses;
+    unique_free_d<X509_free> extraCert, extraIssuer;
     std::mutex mutex;
     unique_free_d<BIO_ADDR_free> address;
     int socket = -1;
-    std::string tsa, ocsp;
+    std::string portNumber, tsa, ocsp;
     std::atomic<bool> stop {false};
     std::atomic<long> serial {0};
     std::thread thread;

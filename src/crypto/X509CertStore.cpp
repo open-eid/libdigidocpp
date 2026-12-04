@@ -16,6 +16,9 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
+#include <array>
+#include <span>
+
 #ifndef _WIN32
 #include <dlfcn.h>
 #endif
@@ -24,6 +27,19 @@ using namespace digidoc;
 using namespace std;
 
 namespace {
+
+using ServiceTypes = span<const string_view>;
+
+constexpr string_view CA_QC = "http://uri.etsi.org/TrstSvc/Svctype/CA/QC";
+constexpr string_view TSA_QTST = "http://uri.etsi.org/TrstSvc/Svctype/TSA/QTST";
+constexpr string_view OCSP_QC = "http://uri.etsi.org/TrstSvc/Svctype/Certstatus/OCSP/QC";
+
+constexpr array CA_TYPES {CA_QC};
+constexpr array TSA_TYPES {TSA_QTST};
+constexpr array OCSP_TYPES {CA_QC, OCSP_QC};
+constexpr array OCSP_RESPONDER_TYPES {OCSP_QC};
+constexpr array<ServiceTypes, 4> SERVICE_TYPES {CA_TYPES, TSA_TYPES, OCSP_TYPES, OCSP_RESPONDER_TYPES};
+static_assert(SERVICE_TYPES.size() == X509CertStore::OCSPResponder + 1);
 
 int storeTypeIndex()
 {
@@ -71,22 +87,9 @@ bool validAt(X509 *cert, time_t time)
 
 }
 
-const X509CertStore::Type X509CertStore::CA {
-    "http://uri.etsi.org/TrstSvc/Svctype/CA/QC",
-};
-
-const X509CertStore::Type X509CertStore::TSA {
-    "http://uri.etsi.org/TrstSvc/Svctype/TSA/QTST",
-};
-
-const X509CertStore::Type X509CertStore::OCSP {
-    "http://uri.etsi.org/TrstSvc/Svctype/CA/QC",
-    "http://uri.etsi.org/TrstSvc/Svctype/Certstatus/OCSP/QC",
-};
-
 struct X509CertStore::Private: public vector<TSL::Service>
 {
-    void enumServices(const Type &type, const string &time, const auto &callback) const
+    void enumServices(ServiceTypes types, const string &time, const auto &callback) const
     {
         for(const TSL::Service &service: *this)
         {
@@ -94,7 +97,7 @@ struct X509CertStore::Private: public vector<TSL::Service>
             if(i == service.validity.cbegin())
                 continue;
             --i;
-            if(i->second && contains(type, i->second->type) && callback(service, *i->second))
+            if(i->second && contains(types, i->second->type) && callback(service, *i->second))
                 return;
         }
     }
@@ -131,35 +134,42 @@ X509CertStore* X509CertStore::instance()
     return &INSTANCE;
 }
 
-vector<X509Cert> X509CertStore::certs(const Type &type) const
+vector<X509Cert> X509CertStore::certs(Type type) const
 {
+    const auto types = SERVICE_TYPES[type];
     vector<X509Cert> certs;
     for(const TSL::Service &s: *d)
     {
-        if(any_of(s.validity, [&type](const auto &v) {
-                return v.second && contains(type, v.second->type);
+        if(any_of(s.validity, [types](const auto &v) {
+                return v.second && contains(types, v.second->type);
             }))
             certs.insert(certs.cend(), s.certs.cbegin(), s.certs.cend());
     }
     return certs;
 }
 
-X509Cert X509CertStore::findIssuer(const X509Cert &cert, const Type &type) const
+X509Cert X509CertStore::findIssuer(const X509Cert &cert, Type type) const
 {
     activate(cert);
+    const auto types = SERVICE_TYPES[type];
     for(const TSL::Service &s: *d)
     {
-        if(!any_of(s.validity, [&type](const auto &v) {
-                return v.second && contains(type, v.second->type);
+        if(!any_of(s.validity, [types](const auto &v) {
+                return v.second && contains(types, v.second->type);
             }))
             continue;
         for(const X509Cert &i: s.certs)
         {
-            if(X509_check_issued(i.handle(), cert.handle()) == X509_V_OK)
+            if(issuedBy(cert.handle(), i))
                 return i;
         }
     }
     return X509Cert();
+}
+
+bool X509CertStore::isIssuedBy(X509 *cert, const X509Cert &issuer)
+{
+    return cert && issuer && issuedBy(cert, issuer);
 }
 
 X509Cert X509CertStore::issuerFromAIA(const X509Cert &cert)
@@ -184,7 +194,7 @@ X509Cert X509CertStore::issuerFromAIA(const X509Cert &cert)
     return X509Cert((const unsigned char*)result.content.c_str(), result.content.size());
 }
 
-unique_free_t<X509_STORE> X509CertStore::createStore(const Type &type, tm &tm)
+unique_free_t<X509_STORE> X509CertStore::createStore(Type type, tm &tm)
 {
     auto store = make_unique_ptr(X509_STORE_new(), X509_STORE_free);
     if (!store)
@@ -196,7 +206,7 @@ unique_free_t<X509_STORE> X509CertStore::createStore(const Type &type, tm &tm)
     const int typeIndex = storeTypeIndex();
     const int validityIndex = storeContextValidityIndex();
     if(typeIndex < 0 || validityIndex < 0 ||
-       X509_STORE_set_ex_data(store.get(), typeIndex, const_cast<Type*>(&type)) != 1)
+       X509_STORE_set_ex_data(store.get(), typeIndex, const_cast<ServiceTypes*>(&SERVICE_TYPES[type])) != 1)
         THROW_OPENSSLEXCEPTION("Failed to initialize X509 store application data");
     X509_STORE_set_flags(store.get(), X509_V_FLAG_USE_CHECK_TIME | X509_V_FLAG_PARTIAL_CHAIN);
     X509_VERIFY_PARAM_set_time(X509_STORE_get0_param(store.get()), util::date::mkgmtime(tm));
@@ -238,9 +248,9 @@ unique_free_t<X509> X509CertStore::legacyCertificate(X509 *cert)
 int X509CertStore::getIssuer(X509 **issuer, X509_STORE_CTX *ctx, X509 *cert)
 {
     *issuer = nullptr;
-    const auto *type = static_cast<const Type*>(
+    const auto *types = static_cast<const ServiceTypes*>(
         X509_STORE_get_ex_data(X509_STORE_CTX_get0_store(ctx), storeTypeIndex()));
-    if(!type)
+    if(!types)
         return 0;
     auto time = X509_VERIFY_PARAM_get_time(X509_STORE_CTX_get0_param(ctx));
     auto current = util::date::to_string(time);
@@ -254,7 +264,7 @@ int X509CertStore::getIssuer(X509 **issuer, X509_STORE_CTX *ctx, X509 *cert)
         return 1;
     };
     int result = 0;
-    instance()->d->enumServices(*type, current, [&](const TSL::Service &service, const TSL::Validity &validity) {
+    instance()->d->enumServices(*types, current, [&](const TSL::Service &service, const TSL::Validity &validity) {
         for(const X509Cert &candidate: service.certs)
         {
             if(!issuedBy(cert, candidate))
@@ -306,13 +316,14 @@ int X509CertStore::validate(int ok, X509_STORE_CTX *ctx)
     const int typeIndex = storeTypeIndex();
     if(typeIndex < 0)
         return 0;
-    auto *type = static_cast<Type*>(X509_STORE_get_ex_data(X509_STORE_CTX_get0_store(ctx), typeIndex));
-    if(!type)
+    const auto *types = static_cast<const ServiceTypes*>(
+        X509_STORE_get_ex_data(X509_STORE_CTX_get0_store(ctx), typeIndex));
+    if(!types)
         return 0;
     auto current = util::date::to_string(X509_VERIFY_PARAM_get_time(X509_STORE_CTX_get0_param(ctx)));
     auto trusted = [&](X509 *x509) -> const TSL::Validity* {
         const TSL::Validity *result{};
-        instance()->d->enumServices(*type, current, [&](const TSL::Service &service, const TSL::Validity &validity) {
+        instance()->d->enumServices(*types, current, [&](const TSL::Service &service, const TSL::Validity &validity) {
             if(none_of(service.certs, [&](const X509Cert &issuer) {
                     return issuer == x509 || issuedBy(x509, issuer); // certificate is listed or issued by service
                 })) // certificate is trusted by service

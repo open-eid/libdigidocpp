@@ -7,8 +7,6 @@
 
 #include "util/memory.h"
 
-#include <set>
-#include <string>
 #include <vector>
 #include <ctime>
 
@@ -25,16 +23,16 @@ namespace digidoc
     class X509CertStore
     {
     public:
-        using Type = std::set<std::string_view>;
-        static const Type CA, TSA, OCSP;
+        enum Type { CA, TSA, OCSP, OCSPResponder };
 
         static X509CertStore* instance();
 
         void activate(const X509Cert &cert) const;
-        std::vector<X509Cert> certs(const Type &type) const;
-        X509Cert findIssuer(const X509Cert &cert, const Type &type) const;
+        std::vector<X509Cert> certs(Type type) const;
+        X509Cert findIssuer(const X509Cert &cert, Type type) const;
+        static bool isIssuedBy(X509 *cert, const X509Cert &issuer);
         static X509Cert issuerFromAIA(const X509Cert &cert);
-        static unique_free_t<X509_STORE> createStore(const Type &type, tm &tm);
+        static unique_free_t<X509_STORE> createStore(Type type, tm &tm);
         static unique_free_t<X509> legacyCertificate(X509 *cert);
         void update() const;
         bool verify(const X509Cert &cert, bool noqscd, tm validation_time, const std::vector<X509Cert> &untrusted) const;

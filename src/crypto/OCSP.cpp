@@ -9,6 +9,7 @@
 #include "crypto/OpenSSLHelpers.h"
 #include "crypto/X509CertStore.h"
 #include "util/DateTime.h"
+#include "util/algorithm.h"
 #include "util/log.h"
 
 #include <algorithm>
@@ -152,8 +153,11 @@ bool OCSP::compareResponderCert(const X509Cert &cert) const
     const ASN1_OBJECT *sigalg {};
     X509_ALGOR_get0(&sigalg, nullptr, nullptr, OCSP_resp_get0_tbs_sigalg(basic.get()));
     int pknid = 0;
-    return OBJ_find_sigid_algs(OBJ_obj2nid(sigalg), nullptr, &pknid) == 1 &&
-        EVP_PKEY_is_a(X509_get0_pubkey(cert.handle()), OBJ_nid2sn(pknid)) == 1;
+    if(OBJ_find_sigid_algs(OBJ_obj2nid(sigalg), nullptr, &pknid) != 1)
+        return false;
+    EVP_PKEY *key = X509_get0_pubkey(cert.handle());
+    return EVP_PKEY_is_a(key, OBJ_nid2sn(pknid)) == 1 ||
+        (pknid == NID_rsassaPss && EVP_PKEY_is_a(key, "RSA") == 1);
 }
 
 X509Cert OCSP::responderCert() const
@@ -183,6 +187,26 @@ void OCSP::verifyResponse(const X509Cert &cert, const vector<X509Cert> &untruste
     if(!basic)
         THROW("Failed to verify OCSP response.");
 
+    // Find issuer from TSL or from untrusted CertificateValues
+    X509Cert issuer = X509CertStore::instance()->findIssuer(cert, X509CertStore::CA);
+    if(!issuer)
+    {
+        for(const X509Cert &i: untrusted)
+        {
+            if(i && X509CertStore::isIssuedBy(cert.handle(), i))
+            {
+                issuer = i;
+                break;
+            }
+        }
+    }
+    if(!issuer)
+    {
+        Exception e(EXCEPTION_PARAMS("Certificate status: unknown"));
+        e.setCode(Exception::CertificateUnknown);
+        throw e;
+    }
+
     tm tm = producedAt();
     auto stack = make_unique_ptr(sk_X509_new_null(), [](auto *sk) { sk_X509_free(sk); });
     // Some OCSP-s do not have certificates in response and stack is used for finding certificate for this
@@ -199,28 +223,49 @@ void OCSP::verifyResponse(const X509Cert &cert, const vector<X509Cert> &untruste
         if(i)
             sk_X509_push(stack.get(), i.handle());
     }
+    // Supply the issuing CA so OpenSSL can build the responder's delegation chain.
+    sk_X509_push(stack.get(), issuer.handle());
+    // Putting the signer first makes OCSP_basic_verify check the certificate authorized below.
+    X509Cert responder;
+    if(X509 *signer{}; OCSP_resp_get0_signer(basic.get(), &signer, stack.get()) != 0 && signer)
+        responder = X509Cert(signer);
+    if(!responder || sk_X509_unshift(stack.get(), responder.handle()) <= 0)
+    {
+        Exception e(EXCEPTION_PARAMS("Failed to verify OCSP Responder certificate"));
+        e.setCode(Exception::CertificateUnknown);
+        throw e;
+    }
     auto store = X509CertStore::createStore(X509CertStore::OCSP, tm);
-    // OCSP_NOCHECKS skips ocsp_check_issuer() which requires the responder to be directly
-    // delegated by the cert's issuing CA. SK PKI uses a cross-CA OCSP responder issued by
-    // the root CA rather than the intermediate CA, so this check would always fail.
-    // We compensate by verifying the responder cert has id-kp-OCSPSigning EKU below.
+    // Trusted-list certificates never carry OpenSSL trust settings, so the explicit trust fallback only adds a misleading error.
+    unsigned long flags = OCSP_PARTIAL_CHAIN | OCSP_NOEXPLICIT;
+    // Historical SK responders were issued by a different CA. Preserve that trust
+    // path with an explicit EKU check below; use normal delegation checks otherwise.
+    if(issuer != responder && !X509CertStore::isIssuedBy(responder.handle(), issuer))
+    {
+        // Only a responder the trusted lists name as an OCSP service may answer for another CA.
+        if(!contains(X509CertStore::instance()->certs(X509CertStore::OCSPResponder), responder))
+        {
+            Exception e(EXCEPTION_PARAMS("OCSP responder is not authorized for the certificate's CA"));
+            e.setCode(Exception::CertificateUnknown);
+            throw e;
+        }
+        flags |= OCSP_NOCHECKS;
+    }
     ERR_clear_error();
-    int verified = OCSP_basic_verify(basic.get(), stack.get(), store.get(), OCSP_NOCHECKS | OCSP_PARTIAL_CHAIN);
+    int verified = OCSP_basic_verify(basic.get(), stack.get(), store.get(), flags);
     if(verified != 1)
     {
         const ASN1_OBJECT *algorithm {};
         X509_ALGOR_get0(&algorithm, nullptr, nullptr, OCSP_resp_get0_tbs_sigalg(basic.get()));
         int digest = NID_undef;
-        X509 *signer {};
-        if(OBJ_find_sigid_algs(OBJ_obj2nid(algorithm), &digest, nullptr) == 1 && digest == NID_sha1 &&
-           OCSP_resp_get0_signer(basic.get(), &signer, stack.get()) == 1 && signer)
+        if(OBJ_find_sigid_algs(OBJ_obj2nid(algorithm), &digest, nullptr) == 1 && digest == NID_sha1)
         {
             // OCSP_basic_verify uses the responder certificate's context. External
             // certificates take precedence over certificates embedded in the response.
-            auto local = X509CertStore::legacyCertificate(signer);
+            auto local = X509CertStore::legacyCertificate(responder.handle());
             if(local && sk_X509_insert(stack.get(), local.get(), 0) != 0)
             {
-                verified = OCSP_basic_verify(basic.get(), stack.get(), store.get(), OCSP_NOCHECKS | OCSP_PARTIAL_CHAIN);
+                verified = OCSP_basic_verify(basic.get(), stack.get(), store.get(), flags);
                 sk_X509_delete(stack.get(), 0);
             }
         }
@@ -236,41 +281,22 @@ void OCSP::verifyResponse(const X509Cert &cert, const vector<X509Cert> &untruste
             e.setCode(Exception::CertificateUnknown);
             throw e;
         }
+        if(ERR_GET_LIB(err) == ERR_LIB_OCSP && ERR_GET_REASON(err) == OCSP_R_MISSING_OCSPSIGNING_USAGE)
+            throw OpenSSLException(EXCEPTION_PARAMS("OCSP responder certificate does not have id-kp-OCSPSigning EKU"), err);
+        // OpenSSL queues no error when a status in the response is for another CA's certificate.
+        if(verified == 0 && err == 0)
+            THROW("OCSP responder is not authorized for every certificate status in the response");
         throw OpenSSLException(EXCEPTION_PARAMS("Failed to verify OCSP response."), err);
     }
 
-    // Find issuer from TSL or from untrusted CertificateValues
-    X509Cert issuer = X509CertStore::instance()->findIssuer(cert, X509CertStore::CA);
-    if(!issuer)
-    {
-        for(const X509Cert &i: untrusted)
-        {
-            if(i && X509_check_issued(i.handle(), cert.handle()) == X509_V_OK)
-            {
-                issuer = i;
-                break;
-            }
-        }
-    }
-    if(!issuer)
-    {
-        Exception e(EXCEPTION_PARAMS("Certificate status: unknown"));
-        e.setCode(Exception::CertificateUnknown);
-        throw e;
-    }
-
-    // Explicitly check the OCSP responder has id-kp-OCSPSigning EKU (normally done by
-    // ocsp_check_issuer which we skipped above).
-    if(X509Cert responder = responderCert(); responder)
-    {
-        bool hasOCSPSign = issuer == responder;
-        auto eku = make_unique_cast<EXTENDED_KEY_USAGE_free>(
-            X509_get_ext_d2i(responder.handle(), NID_ext_key_usage, nullptr, nullptr));
-        for(int i = 0; eku && i < sk_ASN1_OBJECT_num(eku.get()); i++)
-            hasOCSPSign |= OBJ_obj2nid(sk_ASN1_OBJECT_value(eku.get(), i)) == NID_OCSP_sign;
-        if(!hasOCSPSign)
-            THROW("OCSP responder certificate does not have id-kp-OCSPSigning EKU");
-    }
+    // Cross-CA responders also need id-kp-OCSPSigning, even with OCSP_NOCHECKS.
+    bool hasOCSPSign = issuer == responder;
+    auto eku = make_unique_cast<EXTENDED_KEY_USAGE_free>(
+        X509_get_ext_d2i(responder.handle(), NID_ext_key_usage, nullptr, nullptr));
+    for(int i = 0; eku && i < sk_ASN1_OBJECT_num(eku.get()); i++)
+        hasOCSPSign |= OBJ_obj2nid(sk_ASN1_OBJECT_value(eku.get(), i)) == NID_OCSP_sign;
+    if(!hasOCSPSign)
+        THROW("OCSP responder certificate does not have id-kp-OCSPSigning EKU");
 
     int status = V_OCSP_CERTSTATUS_UNKNOWN;
     for(int i = 0, count = OCSP_resp_count(basic.get()); i < count; ++i)

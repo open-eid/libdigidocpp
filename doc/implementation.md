@@ -423,3 +423,15 @@ utility program described on the \ref digidoc-tool page).
    signer’s certificate and all the certificates in its CA chain include the
    signature creation time (value of the time in TSA response or case time-mark
    profile producedAt field in OCSP response).
+4. An OCSP response must be signed by a responder whose certificate chains to a
+   CA or OCSP service in the trusted lists. When the responder is the signer
+   certificate's issuing CA or was issued by that CA, the authorization checks
+   of \ref RFC6960 "RFC 6960" clause 4.2.2.2 apply: a delegated responder needs
+   the `id-kp-OCSPSigning` extended key usage, and every certificate status in
+   the response must be for a certificate of the same CA. A responder issued by
+   a different CA is accepted only when the trusted lists name it as an OCSP
+   service (`Certstatus/OCSP/QC`) and it has the `id-kp-OCSPSigning` extended
+   key usage. This library policy keeps historical SK responses valid, whose
+   responders were not issued by the signer certificate's CA: until November
+   2023 `SK OCSP RESPONDER 2011` answered for all SK CAs, and SK's proxy OCSP
+   service answered for some Finnish, Lithuanian and Latvian CAs.
