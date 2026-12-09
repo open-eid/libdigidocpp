@@ -41,17 +41,13 @@ constexpr bool none_of(const C &list, P pred)
     return std::none_of(list.begin(), list.end(), std::forward<P>(pred));
 }
 
-template<typename T>
-[[nodiscard]]
-constexpr bool starts_with(T str, std::string_view needle) {
-    return str.size() >= needle.size() && str.compare(0, needle.size(), needle) == 0;
-}
-
 inline auto to_lower(std::string str)
 {
     std::transform(str.begin(), str.end(), str.begin(), ::tolower);
     return str;
 }
+
+inline constexpr std::string_view asciiWhitespace {" \n\r\f\t\v"};
 
 template<typename T>
 [[nodiscard]]
@@ -65,7 +61,7 @@ constexpr bool parseInteger(std::string_view text, T &value, int base)
 }
 
 [[nodiscard]]
-constexpr auto trim_prefix(std::string_view src, std::string_view chars = " \n\r\f\t\v")
+constexpr auto trim_prefix(std::string_view src, std::string_view chars = asciiWhitespace)
 {
     return src.substr(std::min(src.find_first_not_of(chars), src.size()));
 }
@@ -78,7 +74,7 @@ constexpr auto trim_suffix(std::string_view src, std::string_view chars)
 }
 
 [[nodiscard]]
-constexpr auto trim(std::string_view src, std::string_view chars)
+constexpr auto trim(std::string_view src, std::string_view chars = asciiWhitespace)
 {
     return trim_suffix(trim_prefix(src, chars), chars);
 }
