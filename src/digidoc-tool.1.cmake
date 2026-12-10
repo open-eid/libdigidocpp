@@ -187,11 +187,22 @@ Use a PKCS#12 software token. The
 value is used as its password.
 .TP
 .BI \-\-pin= value
-PIN or PKCS#12 password. With PKCS#11, omitting this option prompts for a PIN
+PIN or PKCS#12 password. The value
+.B \-
+reads one line from standard input and prompts without echo on a terminal.
+An empty input stream is an error.
+The value
+.BI env: name
+reads the environment variable
+.IR name .
+Any other value is used as the PIN. The tool masks it in its command line at
+startup, but other processes can see it before that and process auditing can
+record it, so the tool prints a warning.
+With PKCS#11, omitting this option prompts for a PIN
 if the token requires login without a protected authentication path.
 With a protected authentication path, the token or driver handles PIN entry.
 With CNG, a supplied PIN is passed to the provider, which handles any prompts.
-With PKCS#12, omitting this option uses an empty password without prompting.
+With PKCS#12, omitting this option uses an empty password.
 .TP
 .B \-\-cng
 Use the Microsoft CNG signing API (default on Windows).
