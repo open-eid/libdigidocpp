@@ -53,18 +53,6 @@ struct ResponderKey
     }
 };
 
-bool hasMessage(const Exception &e, string_view text)
-{
-    if(e.msg().find(text) != string::npos)
-        return true;
-    for(const Exception &cause: e.causes())
-    {
-        if(hasMessage(cause, text))
-            return true;
-    }
-    return false;
-}
-
 }
 
 BOOST_AUTO_TEST_CASE(issuerChecksMetadataAndSignature)
@@ -128,8 +116,8 @@ BOOST_AUTO_TEST_CASE(delegatedResponderFromAIA)
 {
     // The URL comes from the certificate's AIA (http://demo.sk.ee/ocsp), sent through the responder as a proxy.
     ResponderKey key("ocsp-delegate.p12", "ocsp-delegate");
-    TestConfig::ocspUrl.clear();
-    TestConfig::localProxyPort = OCSPFixture::responder->port();
+    test::ScopedValue ocspUrl(TestConfig::ocspUrl, {});
+    test::ScopedValue proxyPort(TestConfig::localProxyPort, OCSPFixture::responder->port());
     PKCS12Signer signer("signer1.p12", "signer1");
     X509Cert issuer("inter.crt", X509Cert::Pem);
     try {
@@ -139,8 +127,6 @@ BOOST_AUTO_TEST_CASE(delegatedResponderFromAIA)
     } catch(const Exception &e) {
         BOOST_ERROR(e.msg());
     }
-    TestConfig::localProxyPort.clear();
-    TestConfig::ocspUrl = OCSPFixture::responder->ocspUrl();
 }
 
 BOOST_AUTO_TEST_CASE(delegatedResponderNeedsOCSPSigning)
@@ -151,8 +137,8 @@ BOOST_AUTO_TEST_CASE(delegatedResponderNeedsOCSPSigning)
     OCSP ocsp(signer.cert(), issuer);
     BOOST_CHECK(X509CertStore::isIssuedBy(ocsp.responderCert().handle(), issuer));
     BOOST_CHECK_EXCEPTION(ocsp.verifyResponse(signer.cert(), {}), Exception, [](const Exception &e) {
-        return hasMessage(e, "OCSP responder certificate does not have id-kp-OCSPSigning EKU") &&
-            !hasMessage(e, "root ca not trusted");
+        return exceptionContains(e, "OCSP responder certificate does not have id-kp-OCSPSigning EKU") &&
+            !exceptionContains(e, "root ca not trusted");
     });
 }
 
@@ -168,7 +154,7 @@ BOOST_AUTO_TEST_CASE(delegatedResponderOnlyForItsCA)
     OCSP ocsp(signer.cert(), issuer);
     OCSPFixture::responder->setExtraStatus(nullptr, nullptr);
     BOOST_CHECK_EXCEPTION(ocsp.verifyResponse(signer.cert(), {}), Exception, [](const Exception &e) {
-        return hasMessage(e, "OCSP responder is not authorized for every certificate status in the response");
+        return exceptionContains(e, "OCSP responder is not authorized for every certificate status in the response");
     });
 }
 
@@ -197,7 +183,7 @@ BOOST_AUTO_TEST_CASE(crossCAResponderMustBeListed)
             OCSP ocsp(cert, issuer);
             BOOST_CHECK(!X509CertStore::isIssuedBy(ocsp.responderCert().handle(), issuer));
             BOOST_CHECK_EXCEPTION(ocsp.verifyResponse(cert, {}), Exception, [](const Exception &e) {
-                return hasMessage(e, "OCSP responder is not authorized for the certificate's CA");
+                return exceptionContains(e, "OCSP responder is not authorized for the certificate's CA");
             });
         }
     }
@@ -229,7 +215,7 @@ BOOST_AUTO_TEST_CASE(responderFromCertificateValues)
     ResponderKey key("signer2.p12", "signer2", false);
     OCSP ocsp(signer.cert(), issuer);
     BOOST_CHECK_EXCEPTION(ocsp.verifyResponse(signer.cert(), {PKCS12Signer("signer2.p12", "signer2").cert()}), Exception, [](const Exception &e) {
-        return hasMessage(e, "OCSP responder certificate does not have id-kp-OCSPSigning EKU");
+        return exceptionContains(e, "OCSP responder certificate does not have id-kp-OCSPSigning EKU");
     });
 }
 

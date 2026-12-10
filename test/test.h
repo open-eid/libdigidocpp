@@ -3,7 +3,12 @@
 
 #pragma once
 
+#ifdef UNIT_TEST_HEADER_ONLY
 #include <boost/test/included/unit_test.hpp>
+#else
+#include <boost/test/unit_test.hpp>
+#include <boost/test/unit_test_monitor.hpp>
+#endif
 
 #include <Container.h>
 #include <Conf.h>
@@ -12,6 +17,10 @@
 #include <crypto/X509Cert.h>
 #include <util/File.h>
 #include <util/log.h>
+#include <util/memory.h>
+
+#include <openssl/bio.h>
+#include <openssl/crypto.h>
 
 using namespace digidoc;
 using namespace std;
@@ -19,12 +28,12 @@ namespace fs = filesystem;
 
 namespace std
 {
-ostream &operator<<(ostream &os, const X509Cert &cert)
+inline ostream &operator<<(ostream &os, const X509Cert &cert)
 {
     return os << "X509Cert(" << cert.subjectName() << ')';
 }
 
-ostream &operator<<(ostream &os, const vector<unsigned char> &data)
+inline ostream &operator<<(ostream &os, const vector<unsigned char> &data)
 {
     os << "Data(" << data.size() << ") { " << hex << uppercase << setfill('0');
     for(vector<unsigned char>::const_iterator i = data.begin(); i != data.end(); ++i)
@@ -33,7 +42,7 @@ ostream &operator<<(ostream &os, const vector<unsigned char> &data)
     return os;
 }
 
-ostream &operator<<(ostream &os, const vector<string> &roles)
+inline ostream &operator<<(ostream &os, const vector<string> &roles)
 {
     os << "SignatureRoles(";
     for(const string &role: roles)
@@ -41,7 +50,7 @@ ostream &operator<<(ostream &os, const vector<string> &roles)
     return os << ')';
 }
 
-ostream &operator<<(ostream &os, const vector<X509Cert::KeyUsage> &usage)
+inline ostream &operator<<(ostream &os, const vector<X509Cert::KeyUsage> &usage)
 {
     os << "X509Cert::KeyUsage(";
     for(X509Cert::KeyUsage i: usage)
@@ -76,7 +85,14 @@ struct TestConfig: public ConfCurrent
         , path(std::move(_path))
     {}
     int logLevel() const override { return 4; }
-    string logFile() const override { return util::File::path(path, "libdigidocpp.log"); }
+    string logFile() const override
+    {
+        string file = TEST_LOG_DIR "/";
+        file.append(util::File::fileName(boost::unit_test::framework::master_test_suite().argv[0]));
+        if(tsl != "TSL.xml")
+            file.append("-").append(tsl);
+        return file.append(".log");
+    }
     string xsdPath() const override { return DIGIDOCPPCONF; }
     set<string> OCSPTMProfiles() const override {
         set<string> profiles = ConfCurrent::OCSPTMProfiles();
@@ -100,6 +116,90 @@ struct TestConfig: public ConfCurrent
     inline static string localProxyPort;
 };
 DIGIDOCPP_WARNING_POP
+
+inline bool exceptionContains(const Exception &e, string_view text)
+{
+    if(e.msg().find(text) != string::npos)
+        return true;
+    const auto causes = e.causes();
+    return any_of(causes.cbegin(), causes.cend(), [text](const Exception &cause) {
+        return exceptionContains(cause, text);
+    });
+}
+
+namespace test
+{
+
+struct ThreadCleanup
+{
+    ~ThreadCleanup() { OPENSSL_thread_stop(); }
+};
+
+struct Listener
+{
+    unique_free_d<BIO_free_all> bio;
+    string port;
+
+    explicit Listener(bool nonBlocking = false, const char *address = "127.0.0.1:0")
+        : bio(BIO_new_accept(address))
+    {
+        BOOST_REQUIRE(bio);
+        if(nonBlocking)
+        {
+            BIO_set_nbio_accept(bio.get(), 1);
+            BIO_set_nbio(bio.get(), 1);
+        }
+        BOOST_REQUIRE_EQUAL(BIO_do_accept(bio.get()), 1);
+        auto addr = make_unique_ptr<BIO_ADDR_free>(BIO_ADDR_new());
+        BOOST_REQUIRE(addr);
+        BIO_sock_info_u info {addr.get()};
+        BOOST_REQUIRE_EQUAL(BIO_sock_info(int(BIO_get_fd(bio.get(), nullptr)), BIO_SOCK_INFO_ADDRESS, &info), 1);
+        char *service = BIO_ADDR_service_string(addr.get(), 1);
+        BOOST_REQUIRE(service);
+        port = service;
+        OPENSSL_free(service);
+    }
+
+    string url(string_view scheme = "http", string_view host = "127.0.0.1") const
+    {
+        return string(scheme).append("://").append(host).append(":").append(port).append("/");
+    }
+};
+
+template<class T>
+struct ConfScope
+{
+    template<class... Args>
+    explicit ConfScope(Args &&...args)
+    {
+        auto *current = static_cast<TestConfig*>(Conf::instance());
+        tsl = current->tsl;
+        path = current->path;
+        conf = new T(string(tsl), string(path), std::forward<Args>(args)...);
+        Conf::init(conf);
+    }
+    ~ConfScope() { Conf::init(new TestConfig(std::move(tsl), std::move(path))); }
+    ConfScope(const ConfScope &) = delete;
+    ConfScope &operator=(const ConfScope &) = delete;
+    T *operator->() const { return conf; }
+
+    string tsl, path;
+    T *conf;
+};
+
+template<class T>
+struct ScopedValue
+{
+    ScopedValue(T &value, T replacement): value(value), previous(exchange(value, std::move(replacement))) {}
+    ~ScopedValue() { value = std::move(previous); }
+    ScopedValue(const ScopedValue &) = delete;
+    ScopedValue &operator=(const ScopedValue &) = delete;
+
+    T &value;
+    T previous;
+};
+
+}
 
 }
 

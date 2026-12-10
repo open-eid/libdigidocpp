@@ -6,18 +6,28 @@ add_definitions(
     -DDIGIDOCPPCONF="${PROJECT_SOURCE_DIR}/etc/schema"
     -DPKCS11_MODULE="${PKCS11_MODULE}"
     -DSIVA_URL="${SIVA_URL}"
+    -DTEST_LOG_DIR="${CMAKE_CURRENT_BINARY_DIR}"
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    # Homebrew Boost is arm64 only; the header-only variant links universal macOS builds
+    set(BOOST_TEST Boost::headers)
+    add_definitions(-DUNIT_TEST_HEADER_ONLY)
+else()
+    set(BOOST_TEST Boost::unit_test_framework)
+endif()
 add_executable(unittests libdigidocpp_boost.cpp Responder.cpp Responder.h ../src/util/ZipSerialize.cpp)
 add_executable(TSLTests TSLTests.cpp)
+add_executable(ConnectTests ConnectTests.cpp)
 add_executable(X509CertStoreTests X509CertStoreTests.cpp ../src/crypto/X509CertStore.cpp)
 add_executable(OCSPTests OCSPTests.cpp Responder.cpp Responder.h ../src/crypto/OCSP.cpp ../src/crypto/X509CertStore.cpp)
-target_link_libraries(unittests digidocpp digidocpp_tsl Boost::unit_test_framework
+target_link_libraries(unittests digidocpp digidocpp_tsl ${BOOST_TEST}
     $<IF:$<TARGET_EXISTS:PkgConfig::MINIZIP>,PkgConfig::MINIZIP,minizip>)
-target_link_libraries(TSLTests digidocpp digidocpp_tsl Boost::unit_test_framework)
-target_link_libraries(X509CertStoreTests digidocpp digidocpp_tsl Boost::unit_test_framework ${CMAKE_DL_LIBS})
-target_link_libraries(OCSPTests digidocpp digidocpp_tsl Boost::unit_test_framework)
+target_link_libraries(TSLTests digidocpp digidocpp_tsl ${BOOST_TEST})
+target_link_libraries(ConnectTests digidocpp digidocpp_tsl ${BOOST_TEST} ZLIB::ZLIB)
+target_link_libraries(X509CertStoreTests digidocpp digidocpp_tsl ${BOOST_TEST} ${CMAKE_DL_LIBS})
+target_link_libraries(OCSPTests digidocpp digidocpp_tsl ${BOOST_TEST})
 if(WIN32)
-    set_target_properties(unittests TSLTests X509CertStoreTests OCSPTests PROPERTIES COMPILE_FLAGS "/bigobj")
+    set_target_properties(unittests TSLTests ConnectTests X509CertStoreTests OCSPTests PROPERTIES COMPILE_FLAGS "/bigobj")
     target_link_libraries(unittests ws2_32)
     target_link_libraries(OCSPTests ws2_32)
 endif()
@@ -25,6 +35,11 @@ add_test(NAME unittests
     COMMAND unittests --build_info=YES --report_level=no -- ${CMAKE_CURRENT_SOURCE_DIR}/data
     WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>
 )
+add_test(NAME ConnectTests
+    COMMAND ConnectTests -- ${CMAKE_CURRENT_SOURCE_DIR}/data
+    WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>
+)
+set_tests_properties(unittests ConnectTests PROPERTIES TIMEOUT 600)
 add_test(NAME X509CertStoreTests
     COMMAND X509CertStoreTests -- ${CMAKE_CURRENT_SOURCE_DIR}/data
     WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>
