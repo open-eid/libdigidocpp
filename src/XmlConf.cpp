@@ -39,7 +39,7 @@ public:
     bool locked = false;
 };
 
-class XmlConf::Private
+class DIGIDOCPP_NO_EXPORT XmlConf::Private
 {
 public:
     Private(Conf *self, const string &path, string schema);

@@ -12,6 +12,7 @@
   #else
     #define DIGIDOCPP_EXPORT __declspec(dllimport)
   #endif
+  #define DIGIDOCPP_NO_EXPORT
   #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
     #define DIGIDOCPP_DEPRECATED __declspec(deprecated)
   #else
@@ -20,6 +21,7 @@
   #pragma warning( disable: 4251 ) // shut up std::vector warnings
 #else
   #define DIGIDOCPP_EXPORT __attribute__ ((visibility("default")))
+  #define DIGIDOCPP_NO_EXPORT __attribute__ ((visibility("hidden")))
   #define DIGIDOCPP_DEPRECATED __attribute__ ((__deprecated__))
 #endif
 

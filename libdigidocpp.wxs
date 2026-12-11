@@ -2,15 +2,12 @@
 <!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
 <?if $(sys.BUILDARCH) = x64 ?>
   <?define UpgradeCode = "{93985BBA-6B59-443B-80C8-BA987407F8B8}" ?>
-  <?define OpenSSLSuffix = "-x64" ?>
   <?define Suffix = "" ?>
 <?elseif $(sys.BUILDARCH) = arm64 ?>
   <?define UpgradeCode = "{de2f0796-01fe-4291-bfc1-c01f631d082b}" ?>
-  <?define OpenSSLSuffix = "-arm64" ?>
   <?define Suffix = "-arm64" ?>
 <?else?>
   <?define UpgradeCode = "{7f1b1519-b527-4130-998d-233f4d050f14}" ?>
-  <?define OpenSSLSuffix = "" ?>
   <?define Suffix = "" ?>
 <?endif?>
 
@@ -48,62 +45,37 @@
 <?endif?>
     </ComponentGroup>
 
-    <ComponentGroup Id="Dependencies" Source="$(var.vcpkg)\bin">
-      <File Name="libcrypto-3$(var.OpenSSLSuffix).dll" />
-      <File Name="libssl-3$(var.OpenSSLSuffix).dll" />
-      <File Name="legacy.dll" />
-      <File Name="z.dll" />
-      <File Name="libxml2.dll" />
-      <File Name="libxmlsec1.dll" />
-      <File Name="libxmlsec1-openssl.dll" />
-    </ComponentGroup>
-
     <ComponentGroup Id="Libraries" Source="$(var.libdigidocpp)">
       <File Id="digidocpp" Name="digidocpp.dll" />
       <File Name="digidoc-tool.exe" />
       <File Source="$(var.libdigidocpp)\etc\digidocpp\digidocpp.conf" />
-<?ifdef var.swig ?>
-      <File Name="digidoc_csharp.dll" />
-      <File Name="digidoc_java.dll" />
-      <File Source="$(var.libdigidocpp)\share\digidocpp\digidocpp.jar" />
-<?ifdef var.python ?>
-      <File Name="_digidoc_python.pyd" />
-      <File Name="digidoc.py" />
-<?endif?>
-<?endif?>
-    </ComponentGroup>
-
-    <ComponentGroup Id="RuntimeDev"
-        Source="$(env.VCTOOLSREDISTDIR)\Debug_NonRedist\$(sys.BUILDARCH)\Microsoft.VC$(var.VCVER).DebugCRT">
-      <File Name="msvcp140d.dll" />
-      <File Name="vcruntime140d.dll" />
-<?if $(sys.BUILDARCH) != x86 ?>
-      <File Name="vcruntime140_1d.dll" />
-<?endif?>
+      <Files Include="digidoc_*.dll">
+        <Exclude Files="digidoc_*d.dll" />
+      </Files>
+      <Files Include="*.pyd">
+        <Exclude Files="*d.pyd" />
+      </Files>
+      <Files Include="*.py" />
+      <Files Include="share\digidocpp\*.jar" />
     </ComponentGroup>
 
     <ComponentGroup Id="LibrariesDev" Source="$(var.libdigidocpp)">
       <Files Include="*.pdb" />
-      <File Name="digidocpp.lib" />
-      <File Name="digidocppd.dll" />
-      <File Name="digidocppd.lib" />
-<?ifdef var.swig ?>
-      <File Name="digidoc_csharpd.dll" />
-      <File Name="digidoc_javad.dll" />
-<?ifdef var.python ?>
-      <File Name="_digidoc_pythond.pyd" />
-<?endif?>
-<?endif?>
+      <Files Include="*.lib" />
+      <Files Include="*d.dll" />
+      <Files Include="*d.pyd" />
     </ComponentGroup>
 
     <Feature Id="InstallLibdigidocpp" Level="1" Title="Libdigidocpp" Display="expand" ConfigurableDirectory="INSTALLFOLDER">
       <ComponentGroupRef Id="Runtime" />
-      <ComponentGroupRef Id="Dependencies" />
+      <Files Directory="INSTALLFOLDER" Include="$(var.vcpkg)\bin\*.dll">
+        <Exclude Files="$(var.vcpkg)\bin\boost_*.dll" />
+        <Exclude Files="$(var.vcpkg)\bin\legacy.dll" />
+      </Files>
       <ComponentGroupRef Id="Libraries" />
       <Files Directory="INSTALLFOLDER" Subdirectory="schema" Include="$(var.libdigidocpp)\etc\digidocpp\schema\*.xsd" />
       <Feature Id="InstallDevel" Level="1" Title="Development">
-        <ComponentGroupRef Id="RuntimeDev" />
-        <File Directory="INSTALLFOLDER" Source="$(var.vcpkg)\debug\bin\zd.dll" />
+        <Files Directory="INSTALLFOLDER" Include="$(var.vcpkg)\debug\bin\*d.dll" />
         <ComponentGroupRef Id="LibrariesDev" />
         <Files Directory="INSTALLFOLDER" Subdirectory="include" Include="$(var.libdigidocpp)\include\**" />
         <Files Directory="INSTALLFOLDER" Subdirectory="cmake\libdigidocpp" Include="$(var.libdigidocpp)\cmake\libdigidocpp\**"  />
