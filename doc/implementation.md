@@ -1,5 +1,10 @@
 # Implementation notes {#implementation}
 
+These notes describe how libdigidocpp handles containers and validates
+signatures, including resource limits and compatibility exceptions. They also
+cover software dependencies, bundled XML schemas, and interoperability
+testing.
+
 ## Container entry limits {#container-entry-limits}
 
 ZIP-based containers support up to 1000 data files. The ZIP reader also limits
@@ -19,16 +24,6 @@ manifests, and signatures. Non-seekable streams are not measured when added.
 These add-time checks do not monitor later changes to the source or guarantee
 that metadata fits within the reserve; the reader applies its 2 GiB limit to
 all entries, including metadata.
-
-This page documents build dependencies, bundled schema adaptations,
-interoperability testing, and certificate-validation behavior relevant to
-maintainers and advanced integrators.
-
-## ZIP archive comment {#zip-archive-comment}
-
-When writing a container, libdigidocpp puts its application identification
-string in the ZIP archive comment. This can help identify the software that
-wrote the archive when troubleshooting a container.
 
 ## Mimetype compatibility {#mimetype-compatibility}
 
@@ -56,6 +51,94 @@ for a misplaced `mimetype` entry. For other extensions, including extensionless 
 the first ZIP entry must be `mimetype` and identify ASiC-S before the archive is
 handled as ASiC-S. Consequently, an extensionless ASiC-S file with a misplaced
 `mimetype` entry is rejected.
+
+## ZIP archive comment {#zip-archive-comment}
+
+When writing a container, libdigidocpp puts its application identification
+string in the ZIP archive comment. This can help identify the software that
+wrote the archive when troubleshooting a container.
+
+## Local XAdES file references {#xades-file-references}
+
+Local XAdES validation matches file references relative to the container root.
+A reference must match the entry name, so `/test1.txt` does not cover
+`test1.txt`; earlier releases rejected such references too. A relative path
+such as `folder/test1.txt` still works where the format permits it.
+
+The archive time-stamp digest covers every signature reference, so a
+signature with an archive time-stamp fails validation when one of its
+references has a missing or empty `URI` attribute.
+
+## Certificate validation behavior {#cert-notes}
+
+1. For certificates used to validate commitment to signed content,
+   \ref nat-cert "ETSI EN 319 412-2 V2.4.1", clause 4.3.2, permits key-usage
+   types A, B, and F and recommends type A. All three types include the
+   "Non-repudiation" bit, also called "Content Commitment". Libdigidocpp
+   normally uses this bit when selecting certificates for qualified electronic
+   signature creation.
+2. Signature can be created with a certificate that doesn’t have
+   "Non-repudiation" value in its "Key-Usage" field when specific parameters
+   have been set but validation of such signature will produce a respective
+   error message and the signature is not considered as a qualified electronic
+   signature.
+3. During signature validation, it is checked that the validity periods of the
+   signer’s certificate and all the certificates in its CA chain include the
+   signature creation time (value of the time in TSA response or case time-mark
+   profile producedAt field in OCSP response).
+4. An OCSP response must be signed by a responder whose certificate chains to a
+   CA or OCSP service in the trusted lists. When the responder is the signer
+   certificate's issuing CA or was issued by that CA, the authorization checks
+   of \ref RFC6960 "RFC 6960" clause 4.2.2.2 apply: a delegated responder needs
+   the `id-kp-OCSPSigning` extended key usage, and every certificate status in
+   the response must be for a certificate of the same CA. A responder issued by
+   a different CA is accepted only when the trusted lists name it as an OCSP
+   service (`Certstatus/OCSP/QC`) and it has the `id-kp-OCSPSigning` extended
+   key usage. This library policy keeps historical SK responses valid, whose
+   responders were not issued by the signer certificate's CA: until November
+   2023 `SK OCSP RESPONDER 2011` answered for all SK CAs, and SK's proxy OCSP
+   service answered for some Finnish, Lithuanian and Latvian CAs.
+
+## Online validation through SiVa {#siva-requests}
+
+PDF files, legacy DDoc files and ASiC containers with CAdES signatures are not
+validated locally; the library sends them to the \ref SiVa service. The
+document is base64-encoded into a JSON request together with its file name and
+the `POLv4` signature policy, and posted to the URL configured with
+`verify.serivceUri` (see \ref VerifyService-settings). When
+digidoc::ConfV4::verifyServiceCerts returns a non-empty list, those certificates
+are used as trust anchors for the TLS connection. The default list is empty.
+The whole request is built in memory, so its size grows with the document.
+
+What is sent depends on the format:
+- PDF files and ASiC containers with CAdES signatures are sent in full,
+  including the signed data files.
+- DDoc files are first sent in hashcode form: the content of each
+  `EMBEDDED_BASE64` `<DataFile>` element is replaced with a SHA-1 digest of
+  the canonicalized element, so the data file content is not sent. If SiVa
+  answers with `Bad digest for DataFile`, the library repeats the request with
+  the original DDoc, including the data file content. DDoc files whose data
+  files are already in `HASHCODE` form are rejected.
+
+Applications control whether a container is sent to SiVa with the
+digidoc::ContainerOpenCB passed to digidoc::Container::openPtr.
+If digidoc::ContainerOpenCB::validateOnline
+returns `false`, the library does not contact SiVa and opening these formats
+fails. Without a callback, formats that require SiVa are sent automatically.
+Other network access, such as TSL updates and requests to OCSP or time-stamp
+services, can still occur.
+
+An ASiC-S container whose only data file is a `.ddoc` file and whose only
+signature is an \ref RFC3161 "RFC 3161" time-stamp token can enclose a DDoc.
+When a callback is passed and allows online validation, the enclosed DDoc is
+sent to SiVa as described above. digidoc::Container::dataFiles then returns
+the DDoc's data files, and digidoc::Container::signatures returns the
+time-stamp token followed by the DDoc's signatures. Signatures cannot be
+removed while the enclosed DDoc is exposed. Without a callback, when online
+validation is not allowed, or when DDoc parsing or the SiVa request fails, the
+container is opened as a plain time-stamped ASiC-S container and the `.ddoc`
+file is its only data file. A SiVa report that marks a DDoc signature invalid
+still exposes that signature and its validation errors.
 
 ## Dependencies {#Dependencies}
 
@@ -343,55 +426,6 @@ regenerating a schema means re-applying them.
    <!-- originally "http://uri.etsi.org/01903/v1.3.2/XAdES.xsd" -->
    ```
 
-## Local XAdES file references {#xades-file-references}
-
-Local XAdES validation matches file references relative to the container root.
-Previous versions stripped a leading `/` before matching references during
-file coverage and archive time-stamp checks. With that compatibility
-workaround removed, `/test1.txt` no longer covers `test1.txt`. A relative
-path such as `folder/test1.txt` still works where the format permits it.
-
-## Online validation through SiVa {#siva-requests}
-
-PDF files, legacy DDoc files and ASiC containers with CAdES signatures are not
-validated locally; the library sends them to the \ref SiVa service. The
-document is base64-encoded into a JSON request together with its file name and
-the `POLv4` signature policy, and posted to the URL configured with
-`verify.serivceUri` (see \ref VerifyService-settings). When
-digidoc::ConfV4::verifyServiceCerts returns a non-empty list, those certificates
-are used as trust anchors for the TLS connection. The default list is empty.
-The whole request is built in memory, so its size grows with the document.
-
-What is sent depends on the format:
-- PDF files and ASiC containers with CAdES signatures are sent in full,
-  including the signed data files.
-- DDoc files are first sent in hashcode form: the content of each
-  `EMBEDDED_BASE64` `<DataFile>` element is replaced with a SHA-1 digest of
-  the canonicalized element, so the data file content is not sent. If SiVa
-  answers with `Bad digest for DataFile`, the library repeats the request with
-  the original DDoc, including the data file content. DDoc files whose data
-  files are already in `HASHCODE` form are rejected.
-
-Applications control whether a container is sent to SiVa with the
-digidoc::ContainerOpenCB passed to digidoc::Container::openPtr.
-If digidoc::ContainerOpenCB::validateOnline
-returns `false`, the library does not contact SiVa and opening these formats
-fails. Without a callback, formats that require SiVa are sent automatically.
-Other network access, such as TSL updates and requests to OCSP or time-stamp
-services, can still occur.
-
-An ASiC-S container whose only data file is a `.ddoc` file and whose only
-signature is an \ref RFC3161 "RFC 3161" time-stamp token can enclose a DDoc.
-When a callback is passed and allows online validation, the enclosed DDoc is
-sent to SiVa as described above. digidoc::Container::dataFiles then returns
-the DDoc's data files, and digidoc::Container::signatures returns the
-time-stamp token followed by the DDoc's signatures. Signatures cannot be
-removed while the enclosed DDoc is exposed. Without a callback, when online
-validation is not allowed, or when DDoc parsing or the SiVa request fails, the
-container is opened as a plain time-stamped ASiC-S container and the `.ddoc`
-file is its only data file. A SiVa report that marks a DDoc signature invalid
-still exposes that signature and its validation errors.
-
 ## Interoperability testing {#testing}
 
 ### DigiDoc framework cross-usability tests {#cross-usability}
@@ -405,33 +439,3 @@ periodically carried out between different
 The interoperability tests are executed through the command line utility tools
 of the software libraries (for example, in case of Libdigidocpp library, the
 utility program described on the \ref digidoc-tool page).
-
-## Certificate validation behavior {#cert-notes}
-
-1. For certificates used to validate commitment to signed content,
-   \ref nat-cert "ETSI EN 319 412-2 V2.4.1", clause 4.3.2, permits key-usage
-   types A, B, and F and recommends type A. All three types include the
-   "Non-repudiation" bit, also called "Content Commitment". Libdigidocpp
-   normally uses this bit when selecting certificates for qualified electronic
-   signature creation.
-2. Signature can be created with a certificate that doesn’t have
-   "Non-repudiation" value in its "Key-Usage" field when specific parameters
-   have been set but validation of such signature will produce a respective
-   error message and the signature is not considered as a qualified electronic
-   signature.
-3. During signature validation, it is checked that the validity periods of the
-   signer’s certificate and all the certificates in its CA chain include the
-   signature creation time (value of the time in TSA response or case time-mark
-   profile producedAt field in OCSP response).
-4. An OCSP response must be signed by a responder whose certificate chains to a
-   CA or OCSP service in the trusted lists. When the responder is the signer
-   certificate's issuing CA or was issued by that CA, the authorization checks
-   of \ref RFC6960 "RFC 6960" clause 4.2.2.2 apply: a delegated responder needs
-   the `id-kp-OCSPSigning` extended key usage, and every certificate status in
-   the response must be for a certificate of the same CA. A responder issued by
-   a different CA is accepted only when the trusted lists name it as an OCSP
-   service (`Certstatus/OCSP/QC`) and it has the `id-kp-OCSPSigning` extended
-   key usage. This library policy keeps historical SK responses valid, whose
-   responders were not issued by the signer certificate's CA: until November
-   2023 `SK OCSP RESPONDER 2011` answered for all SK CAs, and SK's proxy OCSP
-   service answered for some Finnish, Lithuanian and Latvian CAs.
