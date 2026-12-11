@@ -425,7 +425,11 @@ Command "extend" adds new validity evidence and saves the result. Without `--sig
 > digidoc-tool extend demo-container.asice
 ```
 
-When one or more `--signature` options are specified, only those zero-based signature indexes are extended directly with digidoc::Signature::extendSignatureProfile. In this mode `--profile` selects the target profile and `--dontValidate` skips validation after each extension.
+When one or more `--signature` options are specified, only those zero-based
+signature indexes are extended directly with
+digidoc::Signature::extendSignatureProfile. In this mode `--profile` selects the
+target profile and `--dontValidate` skips validation after each extension.
+Time-mark signatures cannot be extended.
 
 | Option             | Usage    | Description                                           |
 |--------------------|----------|-------------------------------------------------------|

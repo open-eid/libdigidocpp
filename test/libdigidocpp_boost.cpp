@@ -2043,6 +2043,23 @@ BOOST_AUTO_TEST_CASE(ExtendAsiceInPlace)
         BOOST_CHECK_NO_THROW(d->signatures().front()->validate());
 }
 
+BOOST_AUTO_TEST_CASE(TimeMarkSignatureNotExtended)
+{
+    PKCS12Signer signer("signer1.p12", "signer1");
+    auto d = Container::openPtr("sha1-cert-ocsp.bdoc");
+    BOOST_REQUIRE_EQUAL(d->signatures().size(), 1U);
+    Signature *s = d->signatures().front();
+    BOOST_REQUIRE_EQUAL(s->profile(), "EPES/time-mark");
+    for(const char *profile: {"time-stamp", "time-stamp-archive"})
+    {
+        signer.setProfile(profile);
+        BOOST_CHECK_EXCEPTION(s->extendSignatureProfile(&signer), Exception, [](const Exception &e) {
+            return exceptionContains(e, "Extending time-mark signatures is not supported");
+        });
+        BOOST_CHECK_EQUAL(s->profile(), "EPES/time-mark");
+    }
+}
+
 BOOST_AUTO_TEST_CASE(ExtendAsicsInPlace)
 {
     // ASiC-S timestamp token is always extended in place (re-timestamped)

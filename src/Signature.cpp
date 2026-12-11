@@ -184,6 +184,8 @@ void Signature::extendSignatureProfile(const string &profile) {
  *
  * @since 4.1.0
  * @param signer Signer parameters
+ * @throws Exception if extension fails or the signature has the time-mark
+ *         profile, which cannot be extended
  */
 void Signature::extendSignatureProfile(Signer * /*signer*/) {}
 
