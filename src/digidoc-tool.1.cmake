@@ -239,6 +239,7 @@ container in a new timestamped ASiC-S container when necessary.
 With one or more
 .B \-\-signature
 options, only the selected signatures are extended directly.
+Time-mark signatures cannot be extended.
 .PP
 Examples:
 .PP

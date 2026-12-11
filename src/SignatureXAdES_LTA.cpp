@@ -69,6 +69,8 @@ void SignatureXAdES_LTA::calcArchiveDigest(const Digest &digest, string_view can
 
 void SignatureXAdES_LTA::extendSignatureProfile(Signer *signer)
 {
+    if(SignatureXAdES_LTA::profile().find(ASiC_E::ASIC_TM_PROFILE) != string::npos)
+        THROW("Extending time-mark signatures is not supported");
     if(SignatureXAdES_LTA::profile().find(ASiC_E::ASIC_TS_PROFILE) == string::npos)
         SignatureXAdES_LT::extendSignatureProfile(signer);
     if(signer->profile() != ASiC_E::ASIC_TSA_PROFILE)

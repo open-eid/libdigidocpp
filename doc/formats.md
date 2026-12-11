@@ -104,6 +104,10 @@ The element digest is a hash value of the binary value of the `<SignatureValue>`
 
 It is important to notice that additional time-stamps are not necessary as time of signing and time of obtaining validity information is indicated in the OCSP response (i.e. the time-mark).
 
+The library does not extend time-mark signatures:
+digidoc::Signature::extendSignatureProfile throws an exception for them, and
+digidoc::Container::extendContainerValidity does not extend them in place.
+
 > [!NOTE]
 > The issuance time (producedAt field’s value) of the OCSP response (the time-mark) is regarded as the time of signature creation.
 
