@@ -15,7 +15,7 @@ Available optional options on all commands:
 | Option                   | Description                                                      |
 |--------------------------|------------------------------------------------------------------|
 | `--nocolor`              | Disable terminal colors                                          |
-| `--loglevel=level`       | 0: errors, 1: warnings, 2: info, 3 or higher: debug                |
+| `--loglevel=level`       | 0: errors, 1: warnings, 2: info, 3 or higher: debug              |
 | `--logfile=`             | File to log, empty to console                                    |
 
 Each log level includes messages from the lower levels.
@@ -73,16 +73,16 @@ Sample: creating new ASiC-E file, adding multiple data files and signing via PKC
 --state=Harjumaa --city=Tallinn --postalCode=12345 --pkcs11 demo-container.asice
 
 Input:
-  --file=file1.txt			- a data file to be added to container
-  --mime=text/plain			- data file 'file1.txt' mime-type
-  --file=file2.pdf			- a data file to be added to container
-  --mime=application/pdf	- data file 'file2.pdf' mime-type
-  --country=Estonia			- country where the signature is created
-  --state=Harjumaa			- state where the signature is created
-  --city=Tallinn			- city where the signature is created
-  --postalCode=12345		- postal code of the signature creation location
-  --pkcs11					- signing is done via PKCS#11 module
-  demo-container.asice		- container to be created
+  --file=file1.txt        - a data file to be added to container
+  --mime=text/plain       - data file 'file1.txt' mime-type
+  --file=file2.pdf        - a data file to be added to container
+  --mime=application/pdf  - data file 'file2.pdf' mime-type
+  --country=Estonia       - country where the signature is created
+  --state=Harjumaa        - state where the signature is created
+  --city=Tallinn          - city where the signature is created
+  --postalCode=12345      - postal code of the signature creation location
+  --pkcs11                - signing is done via PKCS#11 module
+  demo-container.asice    - container to be created
 ```
 
 ```
@@ -90,21 +90,21 @@ Sample: creating new ASiC-E file on Windows, adding data file and signing via CN
 > digidoc-tool create --file=file1.txt --cng demo-container.asice
 
 Input:
-  --file=file1.txt			- a data file to be added to container
-  --cng						- CNG API is used for signing
-  demo-container.asice		- container to be created
+  --file=file1.txt      - a data file to be added to container
+  --cng                 - CNG API is used for signing
+  demo-container.asice  - container to be created
 ```
 
 ```
 Sample: creating new ASiC-E file on Windows, adding data file and signing via CNG API, dialog windows for certificate selection and PIN insertion are not displayed
-> digidoc-tool create --file=file1.txt --cng --selectFirst --pin=01497 demo-container.asice
+> digidoc-tool create --file=file1.txt --cng --selectFirst --pin=env:PIN2 demo-container.asice
 
 Input:
-  --file=file1.txt			- a data file to be added to container
-  --cng						- CNG API is used for signing
-  --selectFirst				- the first signing certificate in store is used for signing
-  --pin=01497				- PIN code (PIN2 in case of Estonian ID cards)
-  demo-container.asice		- container to be created
+  --file=file1.txt      - a data file to be added to container
+  --cng                 - CNG API is used for signing
+  --selectFirst         - the first signing certificate in store is used for signing
+  --pin=env:PIN2        - PIN code from the environment variable PIN2
+  demo-container.asice  - container to be created
 ```
 
 ## Creating and signing multiple documents {#createBatch}
@@ -151,15 +151,15 @@ Sample: creating new ASiC-E file, specifying signers certificate, adding data fi
 > digidoc-tool websign --cert=signer.cer --file=file1.txt --file=file2.pdf --country=Estonia --state=Harjumaa --city=Tallinn --postalCode=12345 --profile=time-stamp demo-container.asice
 
 Input:
-  --cert=signer.cer		- signers certificate
-  --file=file1.txt		- a data file to be added to container
-  --file=file2.txt		- a data file to be added to container
-  --profile=time-stamp	- profile of the signature
-  --country=Estonia		- country where the signature is created
-  --state=Harjumaa		- state where the signature is created
-  --city=Tallinn		- city where the signature is created
-  --postalCode=12345	- postal code of the signature creation location
-  demo-container.asice	- container to be created
+  --cert=signer.cer     - signers certificate
+  --file=file1.txt      - a data file to be added to container
+  --file=file2.txt      - a data file to be added to container
+  --profile=time-stamp  - profile of the signature
+  --country=Estonia     - country where the signature is created
+  --state=Harjumaa      - state where the signature is created
+  --city=Tallinn        - city where the signature is created
+  --postalCode=12345    - postal code of the signature creation location
+  demo-container.asice  - container to be created
 ```
 
 ## Opening document, validating signatures and extracting data files {#Opening}
@@ -231,7 +231,7 @@ Sample: opening ASiC-E container, listing its contents and validating signatures
 > digidoc-tool open demo-container.asice
 
 Input:
-  demo-container.asice	- input DigiDoc file which contents are listed and signatures validated
+  demo-container.asice  - input DigiDoc file which contents are listed and signatures validated
 
 Output:
   Container type: application/vnd.etsi.asic-e+zip
@@ -261,7 +261,7 @@ Sample: opening ASiC-E container, listing its contents and validating signatures
 > digidoc-tool open weak-sha.asice
 
 Input:
-  weak-sha.asice			- input file which contents are listed and signatures validated
+  weak-sha.asice  - input file which contents are listed and signatures validated
 
 Output:
   Container type: application/vnd.etsi.asic-e+zip
@@ -291,8 +291,8 @@ Sample: opening container, extracting its data files
 > digidoc-tool open --extractAll demo-container.asice
 
 Input:
-  --extractAll=demo		- Extract all files into current folder
-  demo-container.asice	- input DigiDoc file that is extracted
+  --extractAll=demo     - Extract all files into current folder
+  demo-container.asice  - input DigiDoc file that is extracted
 
 Output:
   Extracting documents:
@@ -305,8 +305,8 @@ Sample: opening container, extracting its data files to a specific directory
 > digidoc-tool open --extractAll=demo demo-container.bdoc
 
 Input:
-  --extractAll=demo		- Extract all files into folder "demo"
-  demo-container.bdoc	- input DigiDoc file that is extracted
+  --extractAll=demo    - Extract all files into folder "demo"
+  demo-container.bdoc  - input DigiDoc file that is extracted
 
 Output:
   Extracting documents:
@@ -343,6 +343,14 @@ Command "sign" enables adding XAdES signatures to existing ASiC-E and legacy BDO
 | `--userAgent=`                 | Optional | Application info sent to the TSA or OCSP service        |
 | `--dontValidate`               | Optional | Don't validate container on signature creation          |
 
+`--pin=-` reads the PIN or password from one line of standard input. On a
+terminal, it prompts and hides the input. An empty input stream is an error.
+`--pin=env:NAME` reads the environment variable `NAME`. Other values are used
+as supplied and replaced with asterisks in the command line at startup. Other
+processes can see the value before masking, and process creation auditing can
+record it, so the utility prints a warning. A process's environment is visible
+only to its owner and administrators.
+
 When signing via PKCS#11, the utility prompts for the PIN on the command line
 if `--pin=` is omitted and the token requires login without a protected
 authentication path. With a protected authentication path, such as a PIN-pad
@@ -352,8 +360,8 @@ PIN entry, and the tool leaves `--pin=` unused.
 On Windows, CNG passes a supplied PIN to the cryptographic provider, which
 handles any prompting.
 
-With `--pkcs12=`, `--pin=` supplies the PKCS#12 file password. If omitted,
-the utility uses an empty password without prompting.
+With `--pkcs12=`, `--pin=` supplies the PKCS#12 file password. Omitting
+`--pin=` uses an empty password.
 
 `--profile=` possible values are:
 - TS or time-stamp - a time-stamp and OCSP confirmation will be added to an XAdES signature as validation data.
@@ -394,8 +402,8 @@ Sample: adding a signature via PKCS#11 driver
 > digidoc-tool sign --pkcs11 demo-container.asice
 
 Input:
-  --pkcs11				- PKCS#11 module is used for signing
-  demo-container.asice	- container to be modified
+  --pkcs11              - PKCS#11 module is used for signing
+  demo-container.asice  - container to be modified
 ```
 
 ```
@@ -403,19 +411,19 @@ Sample: adding a signature via CNG API
 > digidoc-tool sign --cng demo-container.asice
 
 Input:
-  --cng					- CNG API is used for signing
-  demo-container.asice	- container to be modified
+  --cng                 - CNG API is used for signing
+  demo-container.asice  - container to be modified
 ```
 
 ```
 Sample: adding a signature via CNG API, no dialog windows are displayed
-> digidoc-tool sign --cng --selectFirst --pin=12345 demo-container.asice
+> digidoc-tool sign --cng --selectFirst --pin=env:PIN2 demo-container.asice
 
 Input:
-  --cng					- CNG API is used for signing
-  --selectFirst			- the first signing certificate is used for signing
-  --pin=12345			- PIN code (PIN2 in case of Estonian ID cards)
-  demo-container.asice	- container to be modified
+  --cng                 - CNG API is used for signing
+  --selectFirst         - the first signing certificate is used for signing
+  --pin=env:PIN2        - PIN code from the environment variable PIN2
+  demo-container.asice  - container to be modified
 ```
 
 ## Extending container validity {#Extending}
@@ -470,15 +478,15 @@ Sample: removing signature from container
 > digidoc-tool remove --signature=1 demo-container.asice
 
 Input:
-  --signature=1			- sequence number of the signature that is removed
-  demo-container.asice	- container to be modified
+  --signature=1         - sequence number of the signature that is removed
+  demo-container.asice  - container to be modified
 ```
 ```
 Sample: removing data files from container
 > digidoc-tool remove --document=0 --document=1 demo-container.asice
 
 Input:
-  --document=0			- sequence number of the data file that is removed
-  --document=1			- sequence number of the data file that is removed
-  demo-container.asice	- container to be modified
+  --document=0          - sequence number of the data file that is removed
+  --document=1          - sequence number of the data file that is removed
+  demo-container.asice  - container to be modified
 ```

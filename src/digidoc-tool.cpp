@@ -24,9 +24,8 @@
 
 #ifdef _WIN32
 #include <Windows.h>
-#include <conio.h>
 #else
-#include <cstring>
+#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -158,6 +157,72 @@ struct CertSigner final: public Signer
     X509Cert _cert;
 };
 
+struct PinBuffer final
+{
+    explicit PinBuffer(string_view pin = {}) : value(pin) {}
+    PinBuffer(const PinBuffer &) = delete;
+    PinBuffer &operator=(const PinBuffer &) = delete;
+
+    ~PinBuffer() { wipe(value); }
+
+    static void wipe(string &value) noexcept
+    {
+        for(volatile char &byte: value)
+            byte = 0;
+    }
+
+    string value;
+};
+
+struct ReadPin final
+{
+#ifdef _WIN32
+    HANDLE hStdin = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode = 0;
+    bool console = GetConsoleMode(hStdin, &mode);
+    ReadPin()
+    {
+        if(console)
+            SetConsoleMode(hStdin, mode & ~ENABLE_ECHO_INPUT);
+    }
+    ~ReadPin()
+    {
+        if(console)
+        {
+            SetConsoleMode(hStdin, mode);
+            cerr << endl;
+        }
+    }
+#else
+    termios o {};
+    bool console = tcgetattr(STDIN_FILENO, &o) == 0;
+    ReadPin()
+    {
+        termios n = o;
+        n.c_lflag &= ~ECHO;
+        if(console)
+            tcsetattr(STDIN_FILENO, TCSANOW, &n);
+    }
+    ~ReadPin()
+    {
+        if(console)
+        {
+            tcsetattr(STDIN_FILENO, TCSANOW, &o);
+            cerr << endl;
+        }
+    }
+#endif
+    ReadPin(const ReadPin &) = delete;
+    ReadPin &operator=(const ReadPin &) = delete;
+
+    [[nodiscard]] bool read(string &result, string_view prompt = {}) const
+    {
+        if(console && !prompt.empty())
+            cerr << prompt << flush;
+        return bool(getline(cin, result));
+    }
+};
+
 /**
  * For demonstration purpose overwrites certificate selection to print out all
  * the certificates available on ID-Card.
@@ -165,14 +230,27 @@ struct CertSigner final: public Signer
 class ConsolePinSigner final : public PKCS11Signer
 {
 public:
-    ConsolePinSigner(const string &driver, const string &pin)
+    ConsolePinSigner(const string &driver, unique_ptr<PinBuffer> pin)
         : PKCS11Signer(driver)
-    {
-        setPin(pin);
-    }
+        , suppliedPin(std::move(pin))
+    {}
 
 private:
-    string pin(const X509Cert &certificate) const final;
+    string pin(const X509Cert &certificate) const final
+    {
+        if(!suppliedPin->value.empty())
+            return suppliedPin->value;
+        ReadPin reader;
+        cerr << "Please enter PIN for token '" << certificate.subjectName("CN") << "' or <enter> to cancel: " << flush;
+        string result;
+        if(reader.read(result) && !result.empty())
+            return result;
+        PinBuffer::wipe(result); // getline can retain partial input on failure.
+        Exception e(EXCEPTION_PARAMS("PIN acquisition canceled."));
+        e.setCode(Exception::PINCanceled);
+        throw e;
+    }
+
     X509Cert selectSigningCertificate(const vector<X509Cert> &certificates) const final
     {
         cout << "Available certificates:" << endl;
@@ -183,105 +261,30 @@ private:
         cout << "  label: " << cert << endl;
         return cert;
     }
+
+    unique_ptr<PinBuffer> suppliedPin;
 };
 
-string ConsolePinSigner::pin(const X509Cert &certificate) const
+static void hideArgument(char *value)
 {
-    if(!PKCS11Signer::pin(certificate).empty())
-        return PKCS11Signer::pin(certificate);
-
-    char pin[16];
-    size_t pinMax = 16;
-
-    const char *prompt = "Please enter PIN for token '%s' or <enter> to cancel: ";
-#if defined(_WIN32)
-    // something that acts wildly similarily with getpass()
+    for(; *value; ++value)
+        *value = '*';
+#ifdef _WIN32
+    // Process listings on Windows read the command line from the PEB, not the CRT argv copy.
+    wchar_t *cmd = GetCommandLineW();
+    for(wchar_t *p = wcsstr(cmd, L"--pin="); p; p = wcsstr(p, L"--pin="))
     {
-        printf(prompt, certificate.subjectName("CN").c_str());
-        size_t i = 0;
-        int c;
-        while ( (c = _getch()) != '\r' )
+        p += 6;
+        bool quoted = count(cmd, p, L'"') % 2;
+        for(; *p && (quoted || (*p != L' ' && *p != L'\t')); ++p)
         {
-            switch ( c )
-            {
-            default:
-                if ( i >= pinMax-1 || iscntrl( c ) )
-                {
-                    // can't be a part of password
-                    fputc( '\a', stdout );
-                    break;
-                }
-                pin[i++] = static_cast<char>(c);
-                fputc( '*', stdout );
-                break;
-            case EOF:
-            {
-                fputs( "[EOF]\n", stdout );
-                Exception e(EXCEPTION_PARAMS("PIN acquisition canceled with [EOF]."));
-                e.setCode( Exception::PINCanceled );
-                throw e;
-            }
-            case 0:
-            case 0xE0:  // FN Keys (0 or E0) start of two-character FN code
-                c = ( c << 4 ) | _getch();
-                if ( c != 0xE53 && c != 0xE4B && c != 0x053 && c != 0x04b )
-                {
-                    // not {DELETE}, {<--}, Num{DEL} and Num{<--}
-                    fputc( '\a', stdout );
-                    break;
-                }
-                // NO BREAK, fall through to the one-character deletes
-            case '\b':
-            case 127:
-                if ( i == 0 )
-                {
-                    // nothing to delete
-                    fputc( '\a', stdout );
-                    break;
-                }
-                pin[--i] = '\0';
-                fputs( "\b \b", stdout );
-                break;
-            case  3: // CTRL+C
-            {
-                fputs( "^C\n", stdout );
-                Exception e(EXCEPTION_PARAMS("PIN acquisition canceled with ^C."));
-                e.setCode( Exception::PINCanceled );
-                throw e;
-            }
-            case  26: // CTRL+Z
-            {
-                fputs( "^Z\n", stdout );
-                Exception e(EXCEPTION_PARAMS("PIN acquisition canceled with ^Z."));
-                e.setCode( Exception::PINCanceled );
-                throw e;
-            }
-            case  27: // ESC
-                fputc('\n', stdout );
-                printf(prompt, certificate.subjectName("CN").c_str());
-                i = 0;
-                break;
-            }
+            if(*p == L'"')
+                quoted = !quoted;
+            else
+                *p = L'*';
         }
-        fputc( '\n', stdout );
-        pin[i] = '\0';
     }
-#else
-    char* pwd = getpass(Log::format(prompt, certificate.subjectName("CN").c_str()).c_str());
-    strncpy(pin, pwd, pinMax);
 #endif
-
-    pin[pinMax-1] = '\0';
-
-    string result(pin);
-    if(result.empty())
-    {
-        Exception e(EXCEPTION_PARAMS("PIN acquisition canceled."));
-        e.setCode( Exception::PINCanceled );
-        throw e;
-    }
-
-    return result;
 }
 
 struct value: public string_view {
@@ -326,7 +329,7 @@ public:
     vector<X509Cert> TSCertsArchive() const final { return tscertsarchive.value_or(XmlConfCurrent::TSCertsArchive()); }
     string TSLUrl() const final { return tslurl.value_or(XmlConfCurrent::TSLUrl()); }
 
-    unique_ptr<Signer> getSigner(bool getwebsigner = false) const;
+    unique_ptr<Signer> getSigner(bool getwebsigner = false);
 
     // Config
     optional<int> _logLevel;
@@ -348,7 +351,8 @@ public:
 
     // Token
     optional<bool> rsaPss;
-    value pkcs11, pkcs12, pin, cert;
+    value pkcs11, pkcs12, cert;
+    unique_ptr<PinBuffer> pin;
     vector<unsigned char> thumbprint;
     bool cng = true, selectFirst = false;
 
@@ -421,8 +425,12 @@ static int printUsage(const char *executable)
 #endif
     << "      --pkcs11[=]    - Use PKCS#11 (default on Linux and macOS)." << endl
     << "                       Default driver: " << CONF(PKCS11Driver) << endl
-    << "      --pkcs12=      - pkcs12 signer certificate (use --pin for password)" << endl
-    << "      --pin=         - PIN or PKCS#12 password." << endl
+    << "      --pkcs12=      - pkcs12 signer certificate (use --pin= for password)" << endl
+    << "      --pin=         - PIN or PKCS#12 password: - reads a line from standard input" << endl
+    << "                       and prompts without echo when reading from a terminal." << endl
+    << "                       An empty input stream is an error." << endl
+    << "                       env:NAME reads environment variable NAME." << endl
+    << "                       Other values are masked at startup but can be seen before that." << endl
     << "                       PKCS#11 prompts if login requires a PIN supplied by the tool." << endl
     << "                       A protected authentication path handles PIN entry itself." << endl
 #ifdef _WIN32
@@ -495,7 +503,13 @@ ToolConfig::ToolConfig(int argc, char *argv[])
         }
         else if(arg == "--dontValidate") dontValidate = true;
         else if(arg == "--XAdESEN") XAdESEN = true;
-        else if(value v{arg, "--pin="}) pin = v;
+        else if(arg.starts_with("--pin="))
+        {
+            string_view supplied = arg.substr(6);
+            pin = supplied.empty() ? nullptr : make_unique<PinBuffer>(supplied);
+            if(supplied != "-" && !supplied.starts_with("env:"))
+                hideArgument(argv[i] + 6);
+        }
         else if(value v{arg, "--cert="}) cert = v;
         else if(value v{arg, "--city="}) city = v;
         else if(value v{arg, "--street="}) street = v;
@@ -539,23 +553,44 @@ ToolConfig::ToolConfig(int argc, char *argv[])
  * @param getwebsigner get WebSigner object
  * @return Signer
  */
-unique_ptr<Signer> ToolConfig::getSigner(bool getwebsigner) const
+unique_ptr<Signer> ToolConfig::getSigner(bool getwebsigner)
 {
-    unique_ptr<Signer> signer;
-    if(getwebsigner)
-        signer = make_unique<CertSigner>(X509Cert(cert, X509Cert::Pem));
+    auto signer = [&]() -> unique_ptr<Signer> {
+        if(getwebsigner)
+            return make_unique<CertSigner>(X509Cert(cert, X509Cert::Pem));
+
+        auto input = std::move(pin);
+        if(!input)
+            input = make_unique<PinBuffer>();
+        else if(input->value == "-")
+        {
+            if(!ReadPin().read(input->value, "Enter PIN or PKCS#12 password: "))
+                THROW("Failed to read PIN or PKCS#12 password from standard input.");
+        }
+        else if(input->value.starts_with("env:"))
+        {
+            const char *name = input->value.c_str() + 4;
+            if(const char *var = getenv(name))
+                input->value = var;
+            else
+                THROW("Environment variable '%s' is not set.", name);
+        }
+        else if(!input->value.empty())
+            cout << YELLOW << "Warning: --pin=VALUE is visible to other processes, use --pin=- or --pin=env:NAME." << RESET << endl;
+
 #ifdef _WIN32
-    else if(cng)
-    {
-        auto win = make_unique<WinSigner>(pin, selectFirst);
-        win->setThumbprint(thumbprint);
-        signer = std::move(win);
-    }
+        if(cng)
+        {
+            auto win = make_unique<WinSigner>(input->value, selectFirst);
+            win->setThumbprint(thumbprint);
+            return win;
+        }
 #endif
-    else if(!pkcs12.empty())
-        signer = make_unique<PKCS12Signer>(pkcs12, pin);
-    else
-        signer = make_unique<ConsolePinSigner>(pkcs11, pin);
+        if(!pkcs12.empty())
+            return make_unique<PKCS12Signer>(pkcs12, input->value);
+        return make_unique<ConsolePinSigner>(pkcs11, std::move(input));
+    }();
+
     signer->setENProfile(XAdESEN);
     signer->setSignatureProductionPlaceV2(city, street, state, postalCode, country);
     signer->setSignerRoles(roles);
@@ -946,7 +981,7 @@ static int signContainer(Container *doc, const unique_ptr<Signer> &signer, bool 
  * @param program command line argument.
  * @return EXIT_FAILURE (1) - failure, EXIT_SUCCESS (0) - success
  */
-static int create(const ToolConfig &p, const char *program)
+static int create(ToolConfig &p, const char *program)
 {
     if(p.path.empty() || p.files.empty())
         return printUsage(program);
@@ -977,7 +1012,7 @@ static int create(const ToolConfig &p, const char *program)
  * @param program command line argument.
  * @return EXIT_FAILURE (1) - failure, EXIT_SUCCESS (0) - success
  */
-static int createBatch(const ToolConfig &p, const char *program)
+static int createBatch(ToolConfig &p, const char *program)
 {
     if(p.path.empty())
         return printUsage(program);
@@ -1018,7 +1053,7 @@ static int createBatch(const ToolConfig &p, const char *program)
  * @param program command line argument.
  * @return EXIT_FAILURE (1) - failure, EXIT_SUCCESS (0) - success
  */
-static int sign(const ToolConfig &p, const char *program)
+static int sign(ToolConfig &p, const char *program)
 {
     if(p.path.empty())
         return printUsage(program);
@@ -1037,7 +1072,7 @@ static int sign(const ToolConfig &p, const char *program)
     return returnCode;
 }
 
-static int websign(const ToolConfig &p, const char *program)
+static int websign(ToolConfig &p, const char *program)
 {
     if(p.path.empty())
         return printUsage(program);
