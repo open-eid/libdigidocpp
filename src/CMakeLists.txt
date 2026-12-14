@@ -121,6 +121,7 @@ add_library(digidocpp
     SignatureXAdES_LT.cpp
     SignatureXAdES_LTA.cpp
     SignatureTST.cpp
+    XMLDocument.cpp
     crypto/OCSP.cpp
     crypto/PKCS11Signer.cpp
     crypto/PKCS12Signer.cpp
@@ -176,6 +177,9 @@ endif()
 
 if(SWIG_FOUND)
     include(${SWIG_USE_FILE})
+    if(NOT APPLE AND NOT WIN32)
+        add_link_options(LINKER:--exclude-libs,ALL)
+    endif()
     include_directories(${CMAKE_CURRENT_SOURCE_DIR})
     set_property(SOURCE ../libdigidocpp.i PROPERTY CPLUSPLUS ON)
     if(APPLE)
@@ -342,6 +346,7 @@ source_group(Resources FILES ${CMAKE_CURRENT_BINARY_DIR}/digidocpp.conf)
 source_group(Resources/schemas FILES ${SCHEMA_FILES})
 
 if( FRAMEWORK )
+    target_link_options(digidocpp PRIVATE LINKER:-unexported_symbol,_xmlSec*)
     set_source_files_properties( ${SCHEMA_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/schema )
     set_source_files_properties( ${CRYPTO_HEADER} PROPERTIES MACOSX_PACKAGE_LOCATION Headers/crypto )
     list(GET OPENSSL_LIBRARIES 0 LIBPATH)
@@ -365,34 +370,24 @@ if( FRAMEWORK )
         COMMAND install_name_tool -id 'libssl.3.dylib'
             -change '${LIBPATH}/libcrypto.3.dylib' '@loader_path/libcrypto.3.dylib'
             $<TARGET_FILE_DIR:digidocpp>/Libraries/libssl.3.dylib
-        COMMAND install_name_tool -id 'libxmlsec1.1.dylib'
-            $<TARGET_FILE_DIR:digidocpp>/Libraries/libxmlsec1.1.dylib
-        COMMAND install_name_tool -id 'libxmlsec1-openssl.1.dylib'
-            -change '${LIBPATH}/libcrypto.3.dylib' '@loader_path/libcrypto.3.dylib'
-            -change '${LIBPATH}/libxmlsec1.1.dylib' '@loader_path/libxmlsec1.1.dylib'
-            $<TARGET_FILE_DIR:digidocpp>/Libraries/libxmlsec1-openssl.1.dylib
         COMMAND install_name_tool
             -change '${LIBPATH}/libcrypto.3.dylib' '@loader_path/Libraries/libcrypto.3.dylib'
             -change '${LIBPATH}/libssl.3.dylib' '@loader_path/Libraries/libssl.3.dylib'
-            -change '${LIBPATH}/libxmlsec1.1.dylib' '@loader_path/Libraries/libxmlsec1.1.dylib'
-            -change '${LIBPATH}/libxmlsec1-openssl.1.dylib' '@loader_path/Libraries/libxmlsec1-openssl.1.dylib'
             $<TARGET_FILE:digidocpp>
     )
     if(BUILD_TOOLS)
         add_custom_command(TARGET digidoc-tool POST_BUILD
             COMMAND cp $<TARGET_FILE:digidoc-tool> $<TARGET_FILE_DIR:digidocpp>/Resources)
         add_custom_command(TARGET embedlibs POST_BUILD
+            COMMAND cp $<TARGET_FILE:digidoc-tool> $<TARGET_FILE_DIR:digidocpp>/Resources
             COMMAND install_name_tool
                 -change '${LIBPATH}/libcrypto.3.dylib' '@executable_path/../Libraries/libcrypto.3.dylib'
                 -change '${LIBPATH}/libssl.3.dylib' '@executable_path/../Libraries/libssl.3.dylib'
-                -change '${LIBPATH}/libxmlsec1.1.dylib' '@executable_path/../Libraries/libxmlsec1.1.dylib'
-                -change '${LIBPATH}/libxmlsec1-openssl.1.dylib' '@executable_path/../Libraries/libxmlsec1-openssl.1.dylib'
                 -rpath '${CMAKE_CURRENT_BINARY_DIR}' '@executable_path/../../../..'
                 $<TARGET_FILE_DIR:digidocpp>/Resources/digidoc-tool
-            COMMAND touch $<TARGET_FILE:digidoc-tool>
         )
     endif()
-    if(IOS)
+    if(IOS AND NOT CMAKE_OSX_SYSROOT MATCHES "macosx|MacOSX")
         add_custom_command(TARGET digidocpp POST_BUILD
             COMMAND plutil -replace MinimumOSVersion -string ${CMAKE_OSX_DEPLOYMENT_TARGET} $<TARGET_FILE_DIR:digidocpp>/Info.plist)
     endif()
@@ -424,8 +419,13 @@ if( FRAMEWORK )
                 $<$<TARGET_EXISTS:digidoc_csharp>:$<TARGET_FILE:digidoc_csharp>>
         )
     endif()
-    add_custom_target(pkgbuild DEPENDS digidocpp $<TARGET_NAME_IF_EXISTS:digidoc-tool>
+    if(SIGNCERT)
+        set(VERIFY_INSTALLED_FRAMEWORK
+            COMMAND codesign --verify --strict --deep install${FRAMEWORK_DESTINATION}/digidocpp.framework)
+    endif()
+    add_custom_target(pkgbuild DEPENDS embedlibs
         COMMAND DESTDIR=install ${CMAKE_COMMAND} --install .
+        ${VERIFY_INSTALLED_FRAMEWORK}
         COMMAND pkgbuild --root install "$<$<BOOL:${SIGNCERT}>:--sign;${SIGNCERT}>"
             ${PROJECT_BINARY_DIR}/libdigidocpp_${VERSION}$ENV{VER_SUFFIX}.pkg
         COMMAND_EXPAND_LISTS

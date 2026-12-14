@@ -100,7 +100,7 @@ for more information).
 > For testing purposes, the SK's test time-stamping service can be used. The
 > service is available at http://tsa.demo.sk.ee/tsa. Additional information
 > can be found at
-> https://www.id.ee/en/article/trust-services-timestamping-service/.
+> https://www.id.ee/en/developer-and-administrator/developers/testing#timestamp-service.
 
 ### Signature Verify Service settings {#VerifyService-settings}
 

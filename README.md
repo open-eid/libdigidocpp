@@ -54,9 +54,11 @@ The Ubuntu packages published by RIA do not use the distribution's xmlsec.
 They link a patched xmlsec 1.3 statically into libdigidocpp:
 
 * xmlsec 1.2, shipped by Ubuntu 22.04 and 24.04, does not support SHA-3.
-* [xmlsec1-1.3.13.legacy.patch](xmlsec1-1.3.13.legacy.patch) lets older RSA
+* [xmlsec1-1.3.13.legacy.patch](vcpkg-ports/xmlsec/xmlsec1-1.3.13.legacy.patch)
+  backports the upstream option that libdigidocpp sets to let older RSA
   signatures validate when their PKCS#1 DigestInfo omits the NULL algorithm
-  parameter.
+  parameter. The vcpkg builds apply the same patch through the `xmlsec`
+  overlay port in `vcpkg-ports/`.
 * Static linking leaves the distribution's `libxmlsec1` package untouched for
   other software.
 
@@ -68,7 +70,7 @@ To build the same way:
         curl -LO https://github.com/lsh123/xmlsec/releases/download/1.3.13/xmlsec1-1.3.13.tar.gz
         tar xf xmlsec1-1.3.13.tar.gz
         cd xmlsec1-1.3.13
-        patch -Np1 -i ../libdigidocpp/xmlsec1-1.3.13.legacy.patch
+        patch -Np1 -i ../libdigidocpp/vcpkg-ports/xmlsec/xmlsec1-1.3.13.legacy.patch
         ./configure --prefix=/opt/xmlsec1-static \
           --disable-dependency-tracking \
           --disable-shared \
@@ -100,7 +102,7 @@ To build the same way:
 	* [XCode](https://itunes.apple.com/en/app/xcode/id497799835?mt=12) - For macOS/iOS development
 	* [CMake](https://www.cmake.org)
 	* [Homebrew](https://brew.sh)
-	* [vcpkg](https://vcpkg.io/) - For iOS and Android development (`VCPKG_ROOT`)
+	* [vcpkg](https://vcpkg.io/) - For macOS, iOS and Android development
 	* [Android NDK](https://developer.android.com/ndk/downloads) - For Android development (`ANDROID_NDK_HOME`)
 
 2. Fetch the source
@@ -108,12 +110,17 @@ To build the same way:
         git clone https://github.com/open-eid/libdigidocpp
         cd libdigidocpp
 
-3. Prepare macOS dependencies
+3. Prepare the dependencies
 
-        sh prepare_osx_build_environment.sh all
+        export VCPKG_ROOT=/path/to/vcpkg
+        sh prepare_osx_build_environment.sh openssl
 
-   iOS and Android dependencies are managed by vcpkg instead. Set `VCPKG_ROOT`
-   for both platforms and `ANDROID_NDK_HOME` for Android before configuring.
+   Set `VCPKG_ROOT` to a bootstrapped vcpkg checkout. The script builds OpenSSL
+   for each macOS architecture with assembly optimizations and installs the
+   universal libraries in `/Library/libdigidocpp`. vcpkg builds macOS xmlsec
+   against that OpenSSL installation as a static library, which is linked into
+   the framework. For iOS and Android, vcpkg builds both dependencies. Set
+   `ANDROID_NDK_HOME` before configuring Android.
    The Android presets pass `ANDROID_NDK_HOME` to CMake as `CMAKE_ANDROID_NDK`,
    and vcpkg uses it to build the dependencies.
 
@@ -204,6 +211,9 @@ To build the same way:
     The build script builds executables and installation media for given
     platform (Debug and Release with debug symbols)
 
+    The Debug libraries in the MSI's Development feature require the matching
+    MSVC debug runtime from Visual Studio on the machine that runs them.
+
 7. Execute
 
         build/windows-x64/src/RelWithDebInfo/digidoc-tool.exe
@@ -239,6 +249,6 @@ inherits `asan-macos` and sets `"environment": {"LLVM": "<llvm prefix>"}`.
 [examples/README.md](examples/README.md)
 
 ## Support
-Official builds are provided through official distribution point [id.ee](https://www.id.ee/en/article/install-id-software/). If you want support, you need to be using official builds. Contact our support via [www.id.ee](https://www.id.ee) for assistance.
+Official builds are provided through official distribution point [id.ee](https://www.id.ee/en/id-software/id-software-computers/installing-digidoc4-application). If you want support, you need to be using official builds. Contact our support via [www.id.ee](https://www.id.ee) for assistance.
 
 Source code is provided on "as is" terms with no warranty (see license for more information). Do not file Github issues with generic support requests.

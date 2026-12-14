@@ -46,18 +46,21 @@ jobs:
       id: image
       shell: bash
       run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+    - &update-vcpkg
+      name: Check out vcpkg baseline
+      shell: bash
+      run: |
+        BASELINE=$(jq -r '."builtin-baseline"' vcpkg.json)
+        git -C "$VCPKG_INSTALLATION_ROOT" fetch --quiet origin "$BASELINE"
+        git -C "$VCPKG_INSTALLATION_ROOT" reset --quiet --hard "$BASELINE"
     - name: Cache vcpkg
-      if: matrix.target != 'macos'
       uses: actions/cache@v5
       with:
         path: ${{ github.workspace }}/vcpkg_cache
-        key: vcpkg-${{ matrix.target }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*.cmake') }}-${{ steps.image.outputs.version }}
+        key: vcpkg-${{ matrix.target }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*.cmake', 'prepare_osx_build_environment.sh') }}-${{ steps.image.outputs.version }}
     - name: Build openssl
       if: matrix.target == 'macos' && steps.cache.outputs.cache-hit != 'true'
       run: ./prepare_osx_build_environment.sh openssl ${{ matrix.target }}
-    - name: Build xmlsec
-      if: matrix.target == 'macos' && steps.cache.outputs.cache-hit != 'true'
-      run: ./prepare_osx_build_environment.sh xmlsec ${{ matrix.target }}
     - name: Move to cache
       if: matrix.target == 'macos' && steps.cache.outputs.cache-hit != 'true'
       run: |
@@ -65,13 +68,16 @@ jobs:
         sudo mv /Library/libdigidocpp* cache
     - name: Build macOS
       if: matrix.target == 'macos'
+      env:
+        VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg_cache,readwrite
       run: |
+        export VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT
         sudo ln -s $PWD/cache/* /Library/
         cmake --preset ${{ matrix.target }} -DCMAKE_BUILD_TYPE=RelWithDebInfo
         cmake --build --preset ${{ matrix.target }}
         ctest --preset ${{ matrix.target }}
-        cmake --build --preset ${{ matrix.target }} --target pkcs11sign embedlibs
-        cmake --build --preset ${{ matrix.target }} --target zipdebug pkgbuild
+        cmake --build --preset ${{ matrix.target }} --target pkcs11sign zipdebug
+        cmake --build --preset ${{ matrix.target }} --target pkgbuild
     - name: Build ${{ matrix.target }}
       if: matrix.target != 'macos'
       env:
@@ -110,6 +116,7 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v6
     - *runner-image
+    - *update-vcpkg
     - name: Cache vcpkg
       uses: actions/cache@v5
       with:
@@ -282,6 +289,7 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v6
     - *runner-image
+    - *update-vcpkg
     - name: Cache vcpkg and WiX
       uses: actions/cache@v5
       with:
@@ -307,7 +315,7 @@ jobs:
       run: |
         $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
         & "$vsPath\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.setenv }} "&&" pwsh build.ps1 `
-          -vcpkg "C:/vcpkg" `
+          -vcpkg $env:VCPKG_INSTALLATION_ROOT `
           -swig ${{ github.workspace }}/swig/swig.exe `
           -doxygen ${{ github.workspace }}/doxygen/doxygen.exe `
           -boost `
@@ -325,12 +333,12 @@ jobs:
     env:
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg_cache,readwrite
       CXXFLAGS: '/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR'
-      VCPKG_ROOT: C:/vcpkg
       PLATFORM: x64
     steps:
     - name: Checkout
       uses: actions/checkout@v6
     - *runner-image
+    - *update-vcpkg
     - name: Cache vcpkg
       uses: actions/cache@v5
       with:
@@ -343,6 +351,7 @@ jobs:
         java-version: '17'
     - name: Build
       run: |
+        $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
         cmake --preset windows-static `
           -DSWIG_EXECUTABLE="${{ github.workspace }}/swig/swig.exe" `
           -DPython3_ROOT_DIR="${{ github.workspace }}/python/x64"

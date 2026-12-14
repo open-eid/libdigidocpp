@@ -4,8 +4,7 @@
 
 set -e
 
-OPENSSL_DIR=openssl-3.5.9
-XMLSEC_DIR=xmlsec1-1.3.13
+OPENSSL_DIR=openssl-3.5.10
 
 case "$@" in
 *android*|*iphone*|*simulator*)
@@ -19,32 +18,6 @@ case "$@" in
   export MACOSX_DEPLOYMENT_TARGET
   ;;
 esac
-
-function xmlsec {
-    echo Building ${XMLSEC_DIR}
-    if [ ! -f ${XMLSEC_DIR}.tar.gz ]; then
-        XMLSEC_VERSION="${XMLSEC_DIR##*-}"
-        curl -O -L https://github.com/lsh123/xmlsec/releases/download/${XMLSEC_VERSION}/${XMLSEC_DIR}.tar.gz
-    fi
-    rm -rf ${XMLSEC_DIR}
-    tar xf ${XMLSEC_DIR}.tar.gz
-    cd ${XMLSEC_DIR}
-    patch -Np1 -i ../xmlsec1-1.3.13.legacy.patch
-    sed -i '' 's/XMLSEC_VERSION_INFO=.*/XMLSEC_VERSION_INFO="1:0:0"/' configure
-    ./configure CFLAGS="-arch ${ARCHS// / -arch }" --prefix=${TARGET_PATH} --disable-static --enable-shared \
-        --disable-dependency-tracking \
-        --disable-crypto-dl \
-        --disable-apps-crypto-dl \
-        --without-libxslt \
-        --without-gnutls \
-        --without-gcrypt \
-        --without-nss \
-        --with-openssl=${TARGET_PATH} \
-        --disable-apps
-    make -s
-    sudo make install
-    cd -
-}
 
 function openssl {
     echo Building ${OPENSSL_DIR}
@@ -76,16 +49,14 @@ function openssl {
 }
 
 case "$@" in
-*xmlsec*) xmlsec ;;
 *openssl*) openssl ;;
 *all*)
     openssl
-    xmlsec
     ;;
 *)
     echo "Usage:"
     echo "  $0 [task]"
-    echo "  tasks: openssl, xmlsec, all"
+    echo "  tasks: openssl, all"
     echo "To control builds set environment variables:"
     echo " - MACOSX_DEPLOYMENT_TARGET=14.0"
     echo " - ARCHS=\"arm64 x86_64\""
