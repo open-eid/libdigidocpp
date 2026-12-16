@@ -28,8 +28,15 @@
 #include <openssl/x509v3.h>
 #include <zlib.h>
 
+#ifdef TEST_PKCS11_DRIVER
+#include <crypto/PKCS11Signer.h>
+#include <crypto/pkcs11.h>
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(TEST_PKCS11_DRIVER)
+#include <dlfcn.h>
 #endif
 
 #include <array>
@@ -300,6 +307,151 @@ BOOST_AUTO_TEST_CASE(memoryLogEntryIsWrittenImmediately)
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(SignerSuite)
+#ifdef _WIN32
+BOOST_AUTO_TEST_CASE(pkcs11DriverSearch)
+{
+    const auto driver = util::File::encodeName(TEST_PKCS11_DRIVER);
+    const auto previous = fs::current_path();
+    fs::current_path(driver.parent_path());
+    BOOST_CHECK_THROW(PKCS11Signer{util::File::decodeName(driver.filename())}, Exception);
+    fs::current_path(previous);
+    {
+        PKCS11Signer signer(TEST_PKCS11_DRIVER);
+        BOOST_CHECK_THROW(PKCS11Signer{TEST_PKCS11_DRIVER}, Exception);
+    }
+    BOOST_CHECK(!GetModuleHandleW(driver.filename().c_str()));
+}
+#endif
+
+#ifdef TEST_PKCS11_DRIVER
+BOOST_AUTO_TEST_CASE(pkcs11SigningSession)
+{
+    PKCS11Signer signer(TEST_PKCS11_DRIVER);
+#ifdef _WIN32
+    const auto module = GetModuleHandleW(util::File::encodeName(TEST_PKCS11_DRIVER).filename().c_str());
+    BOOST_REQUIRE(module);
+    auto getFunctions = CK_C_GetFunctionList(GetProcAddress(module, "C_GetFunctionList"));
+#else
+    auto module = make_unique_ptr<dlclose>(dlopen(TEST_PKCS11_DRIVER, RTLD_LAZY));
+    BOOST_REQUIRE(module);
+    auto getFunctions = CK_C_GetFunctionList(dlsym(module.get(), "C_GetFunctionList"));
+#endif
+    BOOST_REQUIRE(getFunctions);
+    CK_FUNCTION_LIST *f = nullptr;
+    BOOST_REQUIRE_EQUAL(getFunctions(&f), CKR_OK);
+    BOOST_REQUIRE(f);
+
+    static const vector<CK_BYTE> cert = PKCS12Signer("signer1.p12", "signer1").cert();
+    static CK_ULONG remaining, opened, closed, logouts, certificates, finalized;
+    static CK_RV login, keyTypeResult;
+    static CK_FLAGS flags;
+    static CK_KEY_TYPE keyType;
+    opened = closed = logouts = certificates = finalized = 0;
+    login = keyTypeResult = CKR_OK;
+    flags = CKF_LOGIN_REQUIRED;
+    keyType = CKK_RSA;
+    f->C_GetSlotList = [](CK_BBOOL, CK_SLOT_ID *slots, CK_ULONG *count) {
+        *count = slots ? 2 : 3;
+        if(slots)
+        {
+            slots[0] = 1;
+            slots[1] = 2;
+        }
+        return CKR_OK;
+    };
+    f->C_OpenSession = [](CK_SLOT_ID slot, CK_FLAGS, void *, CK_NOTIFY, CK_SESSION_HANDLE *handle) {
+        ++opened;
+        *handle = slot;
+        return slot == 2 ? CKR_OK : CKR_TOKEN_NOT_PRESENT;
+    };
+    f->C_CloseSession = [](CK_SESSION_HANDLE) { ++closed; return CKR_OK; };
+    f->C_FindObjectsInit = [](CK_SESSION_HANDLE, CK_ATTRIBUTE *attrs, CK_ULONG count) {
+        const auto cls = *static_cast<CK_OBJECT_CLASS*>(attrs[0].pValue);
+        remaining = cls == CKO_CERTIFICATE ? 1100 : 1;
+        if(cls != CKO_CERTIFICATE && (count != 3 || attrs[2].ulValueLen != 1))
+            return CKR_ARGUMENTS_BAD;
+        return CKR_OK;
+    };
+    f->C_FindObjects = [](CK_SESSION_HANDLE, CK_OBJECT_HANDLE *objects, CK_ULONG capacity, CK_ULONG *count) {
+        *count = min({remaining, capacity, 31UL});
+        for(CK_ULONG i = 0; i < *count; ++i)
+            objects[i] = remaining--;
+        return CKR_OK;
+    };
+    f->C_FindObjectsFinal = [](CK_SESSION_HANDLE) {
+        return ++finalized == 1 ? CKR_GENERAL_ERROR : CKR_OK;
+    };
+    f->C_GetAttributeValue = [](CK_SESSION_HANDLE, CK_OBJECT_HANDLE, CK_ATTRIBUTE *attr, CK_ULONG) {
+        if(attr->type == CKA_KEY_TYPE)
+        {
+            *static_cast<CK_KEY_TYPE*>(attr->pValue) = keyType;
+            return keyTypeResult;
+        }
+        if(attr->type == CKA_VALUE)
+        {
+            attr->ulValueLen = CK_ULONG(cert.size());
+            if(attr->pValue)
+            {
+                ++certificates;
+                copy(cert.begin(), cert.end(), static_cast<CK_BYTE*>(attr->pValue));
+            }
+        }
+        else
+        {
+            attr->ulValueLen = attr->pValue ? 1 : 2;
+            if(attr->pValue)
+                *static_cast<CK_BYTE*>(attr->pValue) = 1;
+        }
+        return CKR_OK;
+    };
+    f->C_GetTokenInfo = [](CK_SLOT_ID, CK_TOKEN_INFO *info) {
+        fill_n(info->label, sizeof(info->label), 'A');
+        info->manufacturerID[0] = 'B';
+        info->flags = flags;
+        return CKR_OK;
+    };
+    f->C_Login = [](CK_SESSION_HANDLE, CK_USER_TYPE, CK_BYTE *, CK_ULONG) { return login; };
+    f->C_Logout = [](CK_SESSION_HANDLE) { ++logouts; return CKR_OK; };
+    f->C_SignInit = [](CK_SESSION_HANDLE, CK_MECHANISM *, CK_OBJECT_HANDLE) { return CKR_OK; };
+    f->C_Sign = [](CK_SESSION_HANDLE, CK_BYTE *, CK_ULONG, CK_BYTE *output, CK_ULONG *size) {
+        *size = output ? 1 : 2;
+        if(output)
+            *output = 42;
+        return CKR_OK;
+    };
+
+    BOOST_REQUIRE(signer.cert());
+    BOOST_CHECK_EQUAL(opened, 2U);
+    BOOST_CHECK_EQUAL(closed, 1U);
+    BOOST_CHECK_EQUAL(certificates, 1024U);
+    BOOST_CHECK_EQUAL(finalized, 1 + certificates);
+    const auto sign = [&] { return signer.sign(URI_SHA256, {}); };
+    BOOST_CHECK_EQUAL(sign(), vector<CK_BYTE>{42});
+    BOOST_CHECK_EQUAL(logouts, 1U);
+    login = CKR_USER_ALREADY_LOGGED_IN;
+    BOOST_CHECK_NO_THROW(sign());
+    BOOST_CHECK_EQUAL(logouts, 1U);
+    login = CKR_GENERAL_ERROR;
+    BOOST_CHECK_EXCEPTION(sign(), Exception, [](const Exception &e) {
+        return e.code() == Exception::PINFailed && e.msg().find("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'") != string::npos;
+    });
+    BOOST_CHECK_EQUAL(logouts, 1U);
+    login = CKR_OK;
+    keyTypeResult = CKR_ATTRIBUTE_TYPE_INVALID;
+    BOOST_CHECK_THROW(sign(), Exception);
+    BOOST_CHECK_EQUAL(logouts, 2U);
+    keyTypeResult = CKR_OK;
+    keyType = CKK_DSA;
+    BOOST_CHECK_THROW(sign(), Exception);
+    BOOST_CHECK_EQUAL(logouts, 3U);
+    flags = 0;
+    keyType = CKK_EC;
+    BOOST_CHECK_NO_THROW(sign());
+    BOOST_CHECK_EQUAL(logouts, 3U);
+    BOOST_CHECK_EQUAL(closed, 7U);
+}
+#endif
+
 BOOST_AUTO_TEST_CASE(signerParameters)
 {
     unique_ptr<Signer> signer;

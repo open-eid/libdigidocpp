@@ -382,7 +382,10 @@ PKCS#12 is available for testing.
 | `--thumbprint=` | Optional | With `--cng`: hex thumbprint of the certificate to use |
 | `--pkcs12=`     | Optional | Sign with a PKCS#12 software token (testing)           |
 
-PKCS#11 is the default module for signing with smart card in Linux and macOS. The value of `--pkcs11=` can be used to specify the path and filename of PKCS#11 driver in your file system. For example, "opensc-pkcs11.dll" in Windows environment and "opensc-pkcs11.so" in Linux and OSX. If the parameter’s value is left unspecified then PKCS#11 driver’s location is looked up from configuration file (see also chap. \ref parameters).
+Use `--pkcs11=driver` to specify the driver name or full path. With
+`--pkcs11` alone, the tool uses `pkcs11.driver.path` from the
+[configuration](configuration.md). On Windows, the loader searches the tool
+directory and System32. For other locations, specify the full driver path.
 
 With `--cng`, if `--pin` parameter’s value is not set then PIN insertion dialog is displayed to the user. If neither `--selectFirst` nor `--thumbprint` is set then certificate selection dialog window is displayed to user.
 

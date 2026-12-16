@@ -111,11 +111,18 @@ It is possible to add a signature to a container only if it contains at least on
 Signing can be done by using PKCS#11 module for accessing the signature token. PKCS#11 module is the default module for singing with smart card (e.g. Estonian ID card or any other smart card provided that you have the external native language PKCS#11 driver for it). See also \ref pkcs11-settings.
 ```cpp
     digidoc::PKCS11Signer *signer = new digidoc::PKCS11Signer("<PKCS11-driver-path>");
-    // optionally specify PKCS#11 driver's location. If left  unspecified then location is
-    // looked up from configuration file's parameter "pkcs11.driver.path".
     std::string pin = "<pin-code>"; //PIN2 in case of Estonian ID cards
     signer->setPin(pin);
 ```
+If you omit the driver path, the signer uses `pkcs11.driver.path` from the
+[configuration](configuration.md). On Windows, pass a full path if the driver
+is outside the default DLL search directories.
+
+The signer searches up to 1024 certificates on each token it can open. Signing
+requires an RSA or EC key whose type the driver can report. If the signer
+logs in, it requests logout even when signing fails. It skips logout if the
+driver reports an existing login.
+
 If you would like to add PIN insertion dialog window for the signer to enter the PIN code then you can write a new class which extends the PKCS11Signer class, overwrite the `std::string pin(const X509Cert &cert)` method and write your own PIN dialog implementation code there.
 
 ##### Optionally specify the signature profile {#API-sign-profile}

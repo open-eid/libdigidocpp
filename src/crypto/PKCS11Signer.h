@@ -12,7 +12,7 @@ namespace digidoc
 
       public:
           PKCS11Signer(const std::string& driver = "");
-          ~PKCS11Signer() override;
+          ~PKCS11Signer() noexcept override;
 
           X509Cert cert() const override;
           std::string method() const override;
@@ -25,7 +25,7 @@ namespace digidoc
 
       private:
           DISABLE_COPY(PKCS11Signer);
-          class Private;
+          struct Private;
           std::unique_ptr<Private> d;
     };
 }
