@@ -227,8 +227,13 @@ void Responder::handle(int client)
     // Requests through a proxy carry the absolute URL (RFC 9112 section 3.2.2).
     if(target.starts_with("http://"))
         target.remove_prefix(min(target.find('/', 7), target.size()));
-    bool isTSA = isPost && target.starts_with("/tsa ");
-    bool isOCSP = isPost && target.starts_with("/ocsp ");
+    target = target.substr(0, target.find(' '));
+    constexpr string_view suffix = "-trailing";
+    const bool trailingData = target.ends_with(suffix);
+    if(trailingData)
+        target.remove_suffix(suffix.size());
+    bool isTSA = isPost && target == "/tsa";
+    bool isOCSP = isPost && target == "/ocsp";
     do
     {
         if(BIO_gets(bio.get(), line.data(), int(line.size())) <= 0)
@@ -264,8 +269,10 @@ void Responder::handle(int client)
         BIO_printf(bio.get(), "HTTP/1.0 200 OK\r\n"
             "Content-Type: %s\r\n"
             "Content-Length: %d\r\n"
-            "Connection: close\r\n\r\n", contentType, size);
+            "Connection: close\r\n\r\n", contentType, size + int(trailingData));
         BIO_write(bio.get(), der, size);
+        if(trailingData)
+            BIO_write(bio.get(), "\0", 1);
     }
     else
         BIO_printf(bio.get(), "HTTP/1.0 %s\r\n"

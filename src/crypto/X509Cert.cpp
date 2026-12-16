@@ -235,9 +235,9 @@ X509Cert::X509Cert(X509* cert)
 /**
  * Creates X509 certificate from a vector of bytes.
  *
- * @param bytes X509 certificate data.
+ * @param bytes X509 certificate data. An empty vector creates an empty certificate.
  * @param format <code>Format</code> input bytes format (Der or Pem).
- * @throws Exception if X509 certificate parsing failed.
+ * @throws Exception if parsing fails or bytes follow the DER certificate.
  */
 X509Cert::X509Cert(const vector<unsigned char> &bytes, Format format)
     : X509Cert(bytes.data(), bytes.size(), format)
@@ -247,10 +247,10 @@ X509Cert::X509Cert(const vector<unsigned char> &bytes, Format format)
 /**
  * Creates X509 certificate from raw bytes.
  *
- * @param bytes Pointer to X509 certificate data.
+ * @param bytes Pointer to X509 certificate data. A null pointer or zero size creates an empty certificate.
  * @param size Size of the data in bytes.
  * @param format <code>Format</code> input bytes format (Der or Pem).
- * @throws Exception if X509 certificate parsing failed.
+ * @throws Exception if parsing fails or bytes follow the DER certificate.
  */
 X509Cert::X509Cert(const unsigned char *bytes, size_t size, Format format)
 {
@@ -258,16 +258,17 @@ X509Cert::X509Cert(const unsigned char *bytes, size_t size, Format format)
         return;
     if(format == Der)
     {
-        const unsigned char *p = bytes;
-        cert.reset(d2i_X509(nullptr, &p, long(size)), X509_free);
+        cert = d2i<d2i_X509, X509_free>(bytes, size);
+        if(!cert)
+            THROW_OPENSSLEXCEPTION("Expected a single DER-encoded X.509 certificate");
     }
     else
     {
         auto bio = make_unique_ptr<BIO_free>(BIO_new_mem_buf((void*)bytes, int(size)));
         cert.reset(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr), X509_free);
+        if(!cert)
+            THROW_OPENSSLEXCEPTION("Failed to parse PEM-encoded X.509 certificate");
     }
-    if(!cert)
-        THROW_OPENSSLEXCEPTION("Failed to parse X509 certificate from bytes given");
 }
 
 /**
@@ -275,7 +276,7 @@ X509Cert::X509Cert(const unsigned char *bytes, size_t size, Format format)
  *
  * @param path Path to the X509 certificate file.
  * @param format <code>Format</code> input file format (Der or Pem).
- * @throws Exception if the file cannot be opened or parsing failed.
+ * @throws Exception if the file cannot be opened, parsing fails or bytes follow the DER certificate.
  */
 X509Cert::X509Cert(const string &path, Format format)
 {
@@ -285,11 +286,25 @@ X509Cert::X509Cert(const string &path, Format format)
     if(!bio)
         THROW_OPENSSLEXCEPTION("Failed to open X.509 certificate file '%s'", path.c_str());
     if(format == Der)
+    {
         cert.reset(d2i_X509_bio(bio.get(), nullptr), X509_free);
+        if(cert)
+        {
+            char byte;
+            if(int rc = BIO_read(bio.get(), &byte, 1); rc < 0)
+                THROW_OPENSSLEXCEPTION("Failed to read X.509 certificate file '%s'", path.c_str());
+            else if(rc > 0)
+                cert.reset();
+        }
+        if(!cert)
+            THROW_OPENSSLEXCEPTION("Expected a single DER-encoded X.509 certificate in '%s'", path.c_str());
+    }
     else
+    {
         cert.reset(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr), X509_free);
-    if(!cert)
-        THROW_OPENSSLEXCEPTION("Failed to parse X509 certificate from bytes given");
+        if(!cert)
+            THROW_OPENSSLEXCEPTION("Failed to parse PEM-encoded X.509 certificate in '%s'", path.c_str());
+    }
 }
 
 /**

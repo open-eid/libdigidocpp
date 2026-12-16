@@ -236,6 +236,24 @@ struct TemporaryContainer
     }
     string name() const { return util::File::decodeName(path); }
 };
+
+void copyZip(const string &from, const string &to, const function<void(const string &name, string &data)> &edit)
+{
+    ZipSerialize original(from, false);
+    ZipSerialize zip(to, true);
+    for(const string &name: original.list())
+    {
+        string data = original.read(name);
+        edit(name, data);
+        zip.addFile(name, {}, name != "mimetype")(data);
+    }
+}
+
+void appendToTimeStampToken(const string &name, string &data)
+{
+    if(name == "META-INF/timestamp.tst")
+        data.push_back('\0');
+}
 }
 
 BOOST_AUTO_TEST_SUITE(SignatureValidatorSuite)
@@ -571,6 +589,28 @@ BOOST_AUTO_TEST_CASE(parameters)
     BOOST_CHECK_EQUAL(c.isValid(), true);
 }
 
+BOOST_AUTO_TEST_CASE(requiresOneDERCertificate)
+{
+    const X509Cert cert("test.crt");
+    vector<unsigned char> der = cert;
+    BOOST_REQUIRE(!der.empty());
+    BOOST_CHECK_EQUAL(X509Cert(der), cert);
+
+    TemporaryContainer file;
+    BOOST_REQUIRE(ofstream(file.path, ios::binary).write(reinterpret_cast<const char*>(der.data()), streamsize(der.size())));
+    BOOST_CHECK_EQUAL(X509Cert(file.name(), X509Cert::Der), cert);
+
+    der.push_back(0);
+    BOOST_CHECK_EXCEPTION(X509Cert(der, X509Cert::Der), Exception, [](const Exception &e) {
+        return e.msg().contains("single DER-encoded X.509 certificate");
+    });
+    BOOST_CHECK_EQUAL(X509Cert(der.data(), der.size() - 1), cert);
+    BOOST_REQUIRE(ofstream(file.path, ios::binary | ios::app).put('\0'));
+    BOOST_CHECK_EXCEPTION(X509Cert(file.name(), X509Cert::Der), Exception, [&](const Exception &e) {
+        return e.msg().contains("single DER-encoded X.509 certificate") && e.msg().contains(file.name());
+    });
+}
+
 BOOST_AUTO_TEST_CASE(legacySHA1Certificate)
 {
     auto d = Container::openPtr("sha1-cert-ocsp.bdoc");
@@ -587,6 +627,29 @@ BOOST_AUTO_TEST_CASE(legacySHA1Certificate)
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(X509CryptoSuite)
+BOOST_AUTO_TEST_CASE(rejectsTrailingDERData)
+{
+    auto digest = from_base64("MDEwDQYJYIZIAWUDBAIBBQAEIOOwxEKY/BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhV");
+    BOOST_CHECK_EQUAL(Digest::digestInfoUri(digest), URI_SHA256);
+    BOOST_CHECK_EQUAL(Digest::digestInfoDigest(digest), Digest(URI_SHA256).result());
+    digest.push_back(0);
+    BOOST_CHECK(Digest::digestInfoUri(digest).empty());
+    BOOST_CHECK(Digest::digestInfoDigest(digest).empty());
+
+    XMLDocument tsl("EE_T.xml");
+    auto properties = tsl/XMLName{"Signature", DSIG_NS}/"Object"/XMLName{"QualifyingProperties", XADES_NS};
+    vector<unsigned char> issuer = properties/"SignedProperties"/"SignedSignatureProperties"/
+        "SigningCertificateV2"/"Cert"/"IssuerSerialV2";
+    const X509Crypto crypto(X509Cert("TSL.crt", X509Cert::Pem));
+    BOOST_CHECK(crypto.compareIssuerToDer(issuer));
+    issuer.push_back(0);
+    BOOST_CHECK(!crypto.compareIssuerToDer(issuer));
+
+    constexpr array<unsigned char, 9> signature{0x30, 6, 2, 1, 1, 2, 1, 2, 0};
+    BOOST_CHECK((d2i<d2i_ECDSA_SIG, ECDSA_SIG_free>(signature.data(), signature.size() - 1)));
+    BOOST_CHECK((!d2i<d2i_ECDSA_SIG, ECDSA_SIG_free>(signature)));
+}
+
 BOOST_AUTO_TEST_CASE(parameters)
 {
     BOOST_CHECK_EQUAL(X509Crypto(X509Cert("ca.crt", X509Cert::Pem)).isRSAKey(), true);
@@ -1148,6 +1211,24 @@ BOOST_AUTO_TEST_CASE(tslSequenceNumber)
 }
 
 BOOST_AUTO_TEST_SUITE(ZipSerializeSuite)
+static_assert(is_invocable_v<ZipSerialize::Write, vector<uint8_t>>);
+static_assert(!is_invocable_v<ZipSerialize::Write, vector<uint32_t>>);
+static_assert(!is_convertible_v<ZipSerialize::Read, vector<uint32_t>>);
+
+BOOST_AUTO_TEST_CASE(byteBuffer)
+{
+    TemporaryContainer temporary;
+    {
+        ZipSerialize zip(temporary.name(), true);
+        zip.addFile("data", {})(from_base64<vector<std::byte>>("AP8="));
+    }
+    ZipSerialize zip(temporary.name(), false);
+    vector<std::byte> data = zip.read("data");
+    BOOST_REQUIRE_EQUAL(data.size(), 2U);
+    BOOST_CHECK(data[0] == std::byte{0});
+    BOOST_CHECK(data[1] == std::byte{0xff});
+}
+
 BOOST_AUTO_TEST_CASE(mimetypeCompatibility)
 {
     constexpr string_view mimetype = "application/vnd.etsi.asic-e+zip";
@@ -1652,6 +1733,34 @@ BOOST_AUTO_TEST_CASE(OpenCMSTimeStampASiCSContainer)
     BOOST_CHECK_THROW(forged->signatures().front()->validate(), Exception);
 }
 
+BOOST_AUTO_TEST_CASE(rejectsTrailingTimeStampData)
+{
+    for(const char *file: {"test.asics", "ASICS-test-match.asics"})
+    BOOST_TEST_CONTEXT(file)
+    {
+        TemporaryContainer temporary;
+        copyZip(file, temporary.name(), appendToTimeStampToken);
+        auto d = Container::openPtr(temporary.name());
+        BOOST_REQUIRE_EQUAL(d->signatures().size(), 1U);
+        BOOST_CHECK_THROW(d->signatures().front()->validate(), Exception);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rejectsTrailingTSAResponseData)
+{
+    auto d = Container::createPtr("trailing.asics");
+    d->addDataFile("test1.txt", "text/plain");
+    PKCS12Signer signer("signer1.p12", "signer1");
+    signer.setProfile("TimeStampToken");
+    const auto url = TestConfig::tsaUrl;
+    TestConfig::tsaUrl += "-trailing";
+    BOOST_CHECK_EXCEPTION(d->sign(&signer), Exception, [](const Exception &e) {
+        return exceptionContains(e, "Failed to parse TS response");
+    });
+    TestConfig::tsaUrl = url;
+    BOOST_CHECK(d->signatures().empty());
+}
+
 BOOST_AUTO_TEST_CASE(OpenInvalidTsASiCSContainer)
 {
     auto d = Container::openPtr("test-invalidts.asics");
@@ -2015,6 +2124,48 @@ BOOST_AUTO_TEST_CASE(ExtendAsicsInPlace)
     BOOST_CHECK_NO_THROW(wrapped = Container::extendContainerValidity(*d, &signer, extendedCount));
     BOOST_CHECK(!wrapped); // TST profile always extends in place
     BOOST_CHECK_EQUAL(extendedCount, 1U);
+}
+
+BOOST_AUTO_TEST_CASE(UnreadableTimeStampTokenNotExtended)
+{
+    PKCS12Signer signer("signer1.p12", "signer1");
+    TemporaryContainer temporary;
+    copyZip("test.asics", temporary.name(), appendToTimeStampToken);
+    auto d = Container::openPtr(temporary.name());
+    size_t extendedCount{};
+    BOOST_CHECK_EXCEPTION(Container::extendContainerValidity(*d, &signer, extendedCount), Exception,
+        [](const Exception &e) { return exceptionContains(e, "Time-stamp token cannot be read"); });
+}
+
+BOOST_AUTO_TEST_CASE(UnreadableSignatureTimeStampNotExtended)
+{
+    PKCS12Signer signer("signer2.p12", "signer2");
+    for(const char *profile: {"time-stamp", "time-stamp-archive"})
+    BOOST_TEST_CONTEXT(profile)
+    {
+        signer.setProfile(profile);
+        TemporaryContainer original, temporary;
+        auto d = Container::createPtr(original.name());
+        d->addDataFile("test1.txt", "text/plain");
+        BOOST_REQUIRE_NO_THROW(d->sign(&signer));
+        d->save();
+
+        copyZip(original.name(), temporary.name(), [](const string &name, string &data) {
+            if(!name.starts_with("META-INF/signatures"))
+                return;
+            size_t start = data.find('>', data.find("EncapsulatedTimeStamp")) + 1;
+            size_t end = data.find('<', start);
+            auto der = from_base64(string_view(data).substr(start, end - start));
+            der.push_back(0);
+            data.replace(start, end - start, to_base64(der));
+        });
+        d = Container::openPtr(temporary.name());
+        BOOST_REQUIRE_EQUAL(d->signatures().size(), 1U);
+        BOOST_REQUIRE(!d->signatures().front()->TimeStampCertificate());
+        size_t extendedCount{};
+        BOOST_CHECK_EXCEPTION(Container::extendContainerValidity(*d, &signer, extendedCount), Exception,
+            [](const Exception &e) { return exceptionContains(e, "Time-stamp token cannot be read"); });
+    }
 }
 
 BOOST_AUTO_TEST_CASE(WrapContainerWithExpiredSignatures)

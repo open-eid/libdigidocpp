@@ -112,6 +112,25 @@ BOOST_AUTO_TEST_CASE(issuerCheckClearsExtensionErrors)
     BOOST_CHECK_EQUAL(ERR_peek_error(), 0UL);
 }
 
+BOOST_AUTO_TEST_CASE(rejectsTrailingOCSPData)
+{
+    const auto cert = PKCS12Signer("signer1.p12", "signer1").cert();
+    const X509Cert issuer("inter.crt");
+    vector<unsigned char> der = OCSP(cert, issuer);
+    BOOST_REQUIRE_NO_THROW(OCSP(der).verifyResponse(cert, {}));
+    der.push_back(0);
+    const OCSP embedded(der);
+    BOOST_CHECK_THROW(embedded.verifyResponse(cert, {}), Exception);
+    BOOST_CHECK(!embedded.responderCert());
+    BOOST_CHECK(vector<unsigned char>(embedded).empty());
+
+    TestConfig::ocspUrl += "-trailing";
+    BOOST_CHECK_EXCEPTION(OCSP(cert, issuer), Exception, [](const Exception &e) {
+        return exceptionContains(e, "Failed to parse OCSP response");
+    });
+    TestConfig::ocspUrl = OCSPFixture::responder->ocspUrl();
+}
+
 BOOST_AUTO_TEST_CASE(delegatedResponderFromAIA)
 {
     // The URL comes from the certificate's AIA (http://demo.sk.ee/ocsp), sent through the responder as a proxy.

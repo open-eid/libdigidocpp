@@ -105,9 +105,8 @@ references has a missing or empty `URI` attribute.
 
 ## HTTP response limits {#http-response-limits}
 
-The HTTP client limits the received response to 10 MiB. When decompressing a
-response body, its output buffer can grow to 16 MiB and the client rejects a
-body that fills that buffer.
+The HTTP client limits the received response to 10 MiB. It also rejects a
+compressed response body that decompresses to more than 10 MiB.
 
 ## Online validation through SiVa {#siva-requests}
 

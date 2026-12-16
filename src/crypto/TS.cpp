@@ -101,8 +101,7 @@ TS::TS(const std::string &url, const std::vector<X509Cert> &certs, const Digest 
     if(!result)
         THROW("Failed to send Time-stamp request");
 
-    const unsigned char *p2 = (const unsigned char*)result.content.c_str();
-    auto resp = make_unique_ptr<TS_RESP_free>(d2i_TS_RESP(nullptr, &p2, long(result.content.size())));
+    auto resp = d2i<d2i_TS_RESP, TS_RESP_free>(result.content);
     if(!resp)
         THROW_OPENSSLEXCEPTION("Failed to parse TS response.");
 
@@ -116,17 +115,14 @@ TS::TS(const std::string &url, const std::vector<X509Cert> &certs, const Digest 
 }
 
 TS::TS(const unsigned char *data, size_t size)
-    : d(nullptr, PKCS7_free)
+    : d(d2i<d2i_PKCS7, PKCS7_free>(data, size))
     , cms(nullptr, [](CMS_ContentInfo *contentInfo) {
         CMS_ContentInfo_free(contentInfo);
         ERR_clear_error();
     })
 {
-    if(size == 0)
-        return;
-    d.reset(d2i_PKCS7(nullptr, &data, long(size)));
 #ifndef OPENSSL_NO_CMS
-    if(d)
+    if(d || size == 0)
         return;
     ERR_clear_error();
     /**
@@ -136,8 +132,8 @@ TS::TS(const unsigned char *data, size_t size)
      *
      * If PKCS7 wrapped TimeStamp parsing fails, try with CMS wrapping
      */
-    cms.reset(d2i_CMS_ContentInfo(nullptr, &data, long(size)));
-    if(!cms || OBJ_obj2nid(CMS_get0_eContentType(cms.get())) != NID_id_smime_ct_TSTInfo)
+    cms.reset(d2i<d2i_CMS_ContentInfo, CMS_ContentInfo_free>(data, size).release());
+    if(cms && OBJ_obj2nid(CMS_get0_eContentType(cms.get())) != NID_id_smime_ct_TSTInfo)
         cms.reset();
 
     ERR_clear_error();

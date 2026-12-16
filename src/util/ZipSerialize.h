@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Exports.h"
+#include "algorithm.h"
 #include "log.h"
 
 #include <cstdint>
@@ -27,26 +28,26 @@ public:
     struct Read {
         static constexpr size_t maxSize = 10UL*1024*1024;
         size_t operator ()(void *data, size_t size) const;
-        template<class T = std::string>
+        template<ByteContainer T = std::string>
         T operator ()(size_t maxAlloc = maxSize) const
         {
             if(size > maxAlloc)
                 THROW("ZIP entry uncompressed size %zu exceeds limit", size);
-            T t(size, 0);
+            T t(size, typename T::value_type{});
             t.resize(operator ()(t.data(), t.size()));
             char extra{};
             if(operator ()(&extra, 1) > 0)
                 THROW("ZIP entry actual size exceeds uncompressed_size %zu", size);
             return t;
         }
-        template<class T>
+        template<ByteContainer T>
         constexpr operator T() const { return operator()<T>(); }
         std::unique_ptr<void, int (*)(void*)> d;
         size_t size;
     };
     struct Write {
         void operator ()(const void *data, size_t size) const;
-        template<class T>
+        template<ByteContainer T>
         constexpr void operator ()(const T &data) const
         {
             operator ()(data.data(), data.size());

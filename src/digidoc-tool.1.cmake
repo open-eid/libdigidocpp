@@ -238,6 +238,8 @@ Without
 the high-level validity-extension workflow chooses the required profile. It
 extends eligible ASiC-E or ASiC-S signatures in place, or wraps the original
 container in a new timestamped ASiC-S container when necessary.
+If it cannot read the ASiC-S time-stamp token or an ASiC-E signature time-stamp
+it checks for extension, it reports an error and stops without saving.
 .PP
 With one or more
 .B \-\-signature
