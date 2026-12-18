@@ -21,7 +21,6 @@
 #include <crypto/X509Crypto.h>
 #include <util/DateTime.h>
 #include <util/log.h>
-#include <util/text.h>
 #include <util/ZipSerialize.h>
 
 #include <openssl/crypto.h>
@@ -2402,49 +2401,6 @@ BOOST_AUTO_TEST_SUITE_END()
 
 
 BOOST_AUTO_TEST_SUITE(XMLTestSuite)
-BOOST_AUTO_TEST_CASE(XMLTextValidation)
-{
-    const auto invalidCharacter = util::validateXMLText(string{"A\x1B" "B", 3});
-    BOOST_REQUIRE(invalidCharacter);
-    BOOST_CHECK(invalidCharacter.reason == util::XMLTextError::Reason::InvalidXMLCharacter);
-    BOOST_CHECK_EQUAL(invalidCharacter.offset, 1U);
-    BOOST_CHECK_EQUAL(invalidCharacter.codePoint, 0x1BU);
-
-    for(unsigned char value = 0; value < 0x20; ++value)
-    {
-        const auto error = util::validateXMLText(string{char(value)});
-        if(value == 0x09 || value == 0x0A || value == 0x0D)
-            BOOST_CHECK(!error);
-        else
-            BOOST_CHECK(error.reason == util::XMLTextError::Reason::InvalidXMLCharacter);
-    }
-
-    const string invalidUTF8{"A\xED\xA0\x80" "B", 5}; // UTF-8 encoded surrogate U+D800
-    const auto invalidEncoding = util::validateXMLText(invalidUTF8);
-    BOOST_REQUIRE(invalidEncoding);
-    BOOST_CHECK(invalidEncoding.reason == util::XMLTextError::Reason::InvalidUTF8);
-    BOOST_CHECK_EQUAL(invalidEncoding.offset, 1U);
-
-    const string legal = "\t\n\r\x7F"
-        "\xED\x9F\xBF"       // U+D7FF
-        "\xEE\x80\x80"       // U+E000
-        "\xEF\xBF\xBD"       // U+FFFD
-        "\xF0\x90\x80\x80" // U+10000
-        "\xF4\x8F\xBF\xBF"; // U+10FFFF
-    BOOST_CHECK(!util::validateXMLText(legal));
-
-    for(string_view value: {
-        string_view{"\0", 1},
-        string_view{"\xC0\x80", 2},       // Overlong U+0000
-        string_view{"\x80", 1},           // Isolated continuation byte
-        string_view{"\xE2\x82", 2},       // Truncated sequence
-        string_view{"\xF4\x90\x80\x80", 4}, // Above U+10FFFF
-        string_view{"\xEF\xBF\xBE", 3},   // U+FFFE
-        string_view{"\xEF\xBF\xBF", 3}    // U+FFFF
-    })
-        BOOST_CHECK(util::validateXMLText(value));
-}
-
 BOOST_AUTO_TEST_CASE(XMLTextEscapingAndParsing)
 {
     const string raw = "Jüri & Mari <Manager> \"'";

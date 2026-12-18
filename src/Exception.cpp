@@ -80,7 +80,7 @@ std::vector<Exception::ExceptionCode> Exception::ignores {};
  * @var digidoc::Exception::ProducedATLateWarning
  * TimeStamp and OCSP time difference is more than 15 minutes
  * @var digidoc::Exception::MimeTypeWarning
- * Mime type is not conformant mime-type strings
+ * Data file media type is not an RFC 2045 media type (type/subtype with optional parameters)
  * @since 3.13.2
  * @var digidoc::Exception::GeneralWarning
  * Validation warning without a more specific code. The message contains the
