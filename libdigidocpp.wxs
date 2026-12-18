@@ -39,6 +39,7 @@
     <ComponentGroup Id="Runtime"
         Source="$(env.VCTOOLSREDISTDIR)\$(sys.BUILDARCH)\Microsoft.VC$(var.VCVER).CRT">
       <File Name="msvcp140.dll" />
+      <File Name="msvcp140_atomic_wait.dll" />
       <File Name="vcruntime140.dll" />
 <?if $(sys.BUILDARCH) != x86 ?>
       <File Name="vcruntime140_1.dll" />

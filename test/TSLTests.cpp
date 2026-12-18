@@ -13,7 +13,7 @@ class TSLFixture: public DigiDocPPFixture
 public:
     TSLFixture()
         : DigiDocPPFixture{boost::unit_test::framework::master_test_suite().argv[
-            boost::unit_test::framework::master_test_suite().argc - 3]}
+            boost::unit_test::framework::master_test_suite().argc - 2]}
     {
         digidoc::initialize("untitestboost");
     }
@@ -27,7 +27,7 @@ BOOST_AUTO_TEST_CASE(TSLCase)
     unique_ptr<Container> d = Container::openPtr("tsl.asice");
     const auto ts = d->signatures().front();
     string status = boost::unit_test::framework::master_test_suite().argv[
-        boost::unit_test::framework::master_test_suite().argc - 2];
+        boost::unit_test::framework::master_test_suite().argc - 1];
     if(status == "good")
     {
         BOOST_CHECK_NO_THROW(ts->validate());

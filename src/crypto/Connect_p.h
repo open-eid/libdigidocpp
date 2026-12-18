@@ -9,7 +9,15 @@
 
 #include <zlib.h>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX || TARGET_OS_IOS
+#include <Security/Security.h>
+#endif
+#endif
+
 #include <algorithm>
+#include <filesystem>
 #include <string_view>
 
 #define THROW_NETWORKEXCEPTION(...) { \
@@ -23,6 +31,17 @@ namespace digidoc
 {
 
 constexpr size_t MAX_RESPONSE_SIZE = 10 * 1024 * 1024;
+
+#if TARGET_OS_OSX || TARGET_OS_IOS
+SecTrustRef createServerTrust(const char *host, const STACK_OF(X509) *certs) CF_RETURNS_RETAINED;
+#endif
+
+inline const char *androidCaDirectory(const char *apex)
+{
+    std::error_code ec;
+    return std::filesystem::directory_iterator(apex, ec) != std::filesystem::directory_iterator{} ?
+        apex : "/system/etc/security/cacerts";
+}
 
 constexpr bool nextLine(std::string_view &remaining, std::string_view &line) noexcept
 {
