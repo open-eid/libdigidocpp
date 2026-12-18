@@ -18,7 +18,11 @@
 #include <xmlsec/io.h>
 #include <xmlsec/errors.h>
 
+#include <openssl/err.h>
+
 #include <regex>
+
+#define VERSION_CHECK(major, minor, patch) (((major)<<16)|((minor)<<8)|(patch))
 
 using namespace digidoc;
 using namespace digidoc::util;
