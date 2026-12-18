@@ -8,8 +8,8 @@
 #include "Conf.h"
 #include "crypto/Digest.h"
 #include "crypto/X509Cert.h"
-#include "util/XMLText.h"
 #include "util/log.h"
+#include "util/text.h"
 
 #include <openssl/x509.h>
 
