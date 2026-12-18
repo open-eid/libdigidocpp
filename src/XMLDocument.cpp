@@ -3,6 +3,14 @@
 
 #include "XMLDocument.h"
 
+#include <xmlsec/crypto.h>
+#include <xmlsec/xmldsig.h>
+#include <xmlsec/openssl/evp.h>
+
+#include <openssl/x509.h>
+
+#define VERSION_CHECK(major, minor, patch) (((major)<<16)|((minor)<<8)|(patch))
+
 using namespace digidoc;
 
 bool XMLDocument::verifySignature(XMLNode signature, const X509Cert &cert, [[maybe_unused]] Exception *e,

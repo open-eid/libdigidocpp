@@ -69,6 +69,17 @@ The archive time-stamp digest covers every signature reference, so a
 signature with an archive time-stamp fails validation when one of its
 references has a missing or empty `URI` attribute.
 
+## XML document type declarations {#xml-doctype}
+
+The library rejects every XML document that contains a `DOCTYPE` declaration,
+with the error "XML document must not contain a DOCTYPE declaration", before
+any entity is declared or expanded. This covers signatures, manifests, ASiC-S
+time-stamp manifests, trusted lists, the configuration file and DDoc files
+checked before they are sent to SiVa. None of these formats uses a document
+type declaration, and the error does not depend on the libxml2 version. EU DSS
+also rejects a `DOCTYPE` in ASiC manifests and XAdES signatures. The bundled
+XML Schemas are read by the schema parser and are not affected.
+
 ## Certificate validation behavior {#cert-notes}
 
 1. For certificates used to validate commitment to signed content,

@@ -16,14 +16,9 @@
 #include <libxml/xmlschemas.h>
 #include <libxml/c14n.h> // needs to be last to workaround old libxml2 errors
 
-#include <xmlsec/xmltree.h>
-#include <xmlsec/xmldsig.h>
-#include <xmlsec/crypto.h>
-#include <xmlsec/parser.h>
+#include <xmlsec/transforms.h>
 
 #include <openssl/evp.h>
-#include <openssl/x509.h>
-#include <xmlsec/openssl/evp.h>
 
 #include <algorithm>
 #include <array>
@@ -32,8 +27,6 @@
 #include <mutex>
 
 namespace digidoc {
-
-#define VERSION_CHECK(major, minor, patch) (((major)<<16)|((minor)<<8)|(patch))
 
 template<class R = std::vector<unsigned char>>
 static R from_base64(std::string_view data)
@@ -377,6 +370,15 @@ struct XMLDocument: public unique_free_d<xmlFreeDoc>, public XMLNode
             }
         }, nullptr, &f, XML_CHAR_ENCODING_NONE));
         ctxt->options |= XML_PARSE_NOENT|XML_PARSE_DTDLOAD|XML_PARSE_DTDATTR|XML_PARSE_NONET|XML_PARSE_NODICT;
+        bool hasDoctype = false;
+        ctxt->_private = &hasDoctype;
+        if(ctxt->sax) {
+            ctxt->sax->internalSubset = [](void *ctx, const xmlChar *, const xmlChar *, const xmlChar *) noexcept {
+                auto *ctxt = static_cast<xmlParserCtxtPtr>(ctx);
+                *static_cast<bool*>(ctxt->_private) = true;
+                xmlStopParser(ctxt);
+            };
+        }
         if(hugeFile)
             ctxt->options |= XML_PARSE_HUGE;
 #if LIBXML_VERSION >= 21300
@@ -424,6 +426,11 @@ struct XMLDocument: public unique_free_d<xmlFreeDoc>, public XMLNode
         }
 #endif
         auto result = xmlParseDocument(ctxt.get());
+        if(hasDoctype)
+        {
+            xmlFreeDoc(ctxt->myDoc);
+            THROW("XML document must not contain a DOCTYPE declaration");
+        }
         if(result != 0 || !ctxt->wellFormed)
         {
             xmlFreeDoc(ctxt->myDoc);
