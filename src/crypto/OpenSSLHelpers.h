@@ -4,11 +4,15 @@
 #pragma once
 
 #include "Exception.h"
+#include "util/algorithm.h"
 #include "util/log.h"
 #include "util/memory.h"
 
 #include <openssl/err.h>
 #include <openssl/pkcs12.h>
+
+#include <utility>
+#include <vector>
 
 namespace digidoc
 {
@@ -36,11 +40,24 @@ inline std::vector<unsigned char> i2d(const T &obj)
     return i2d<F>(obj.get());
 }
 
-template<auto F, auto D, class C>
-constexpr auto d2i(const C &c)
+template<auto F, auto D>
+[[nodiscard]]
+inline unique_free_t<free_argument_t<D>> d2i(const unsigned char *data, size_t size)
 {
-    const unsigned char *p = c.data();
-    return make_unique_ptr<D>(F(nullptr, &p, long(c.size())));
+    if(!data || size == 0 || !std::in_range<long>(size))
+        return {nullptr, D};
+    const auto *p = data;
+    auto result = make_unique_ptr(F(nullptr, &p, long(size)), D);
+    if(p != data + size)
+        result.reset();
+    return result;
+}
+
+template<auto F, auto D, ByteContainer C>
+[[nodiscard]]
+inline auto d2i(const C &data)
+{
+    return d2i<F, D>(reinterpret_cast<const unsigned char*>(data.data()), data.size());
 }
 
 /**

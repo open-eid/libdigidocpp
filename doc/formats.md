@@ -8,6 +8,33 @@ Actively used digitally signed file formats in DigiDoc system are:
 
 The following chapters provide an overview of the ASiC-E (XAdES) digitally signed file format, which is the preferred format for creating signed documents with Libdigidocpp.
 
+Local validation requires exactly one time-stamp token in each decoded XAdES
+`EncapsulatedTimeStamp` and each ASiC-S `.tst` file, including archive
+time-stamps. Trailing bytes after the token cause validation to fail, even in
+older containers that previously passed.
+
+Each decoded XAdES `EncapsulatedOCSPValue` must contain one OCSP response.
+The library ignores a response with trailing bytes when looking for a valid
+response for the signing certificate. If no valid response remains, the
+signature fails the OCSP check.
+
+Local validation also rejects trailing bytes after the issuer and serial number
+in XAdES `IssuerSerialV2` and after the `DigestInfo` in a BDOC-TM OCSP nonce.
+
+Each DER certificate must occupy its entire input. Trailing bytes can affect
+existing signatures and trust lists that previously passed validation.
+
+- In XAdES `KeyInfo`, trailing bytes after the signing certificate or an
+  intermediate certificate cause validation to fail. The library skips
+  unreadable certificates in `CertificateValues` when building a chain, but
+  validation fails if it checks such a certificate against a reference in
+  `CompleteCertificateRefs`.
+- A trust service list (TSL) fails validation if its signing certificate has
+  trailing bytes. The library skips a service certificate it cannot read as
+  DER or PEM. Signatures that rely on the missing trust anchor may then fail.
+- The same rule applies to issuer certificates downloaded through Authority
+  Information Access (AIA) and DER certificates read from SiVa reports.
+
 ## ASiC-E (XAdES) container format {#container}
 
 The ETSI standard \ref ASiC "EN 319 162-1" defines a container format for encapsulating signed files, signatures, and supporting information. ASiC-E documents use the Extended form and contain signatures conforming to \ref XAdES "XAdES EN 319 132-1".

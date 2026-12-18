@@ -6,6 +6,7 @@
 #include "crypto/Digest.h"
 #include "crypto/X509Cert.h"
 #include "util/File.h"
+#include "util/algorithm.h"
 #include "util/log.h"
 #include "util/memory.h"
 
@@ -35,7 +36,7 @@ namespace digidoc {
 
 #define VERSION_CHECK(major, minor, patch) (((major)<<16)|((minor)<<8)|(patch))
 
-template<class R = std::vector<unsigned char>>
+template<ByteContainer R = std::vector<unsigned char>>
 static R from_base64(std::string_view data)
 {
     static constexpr auto T = std::to_array<uint8_t>({
@@ -48,7 +49,7 @@ static R from_base64(std::string_view data)
         0x64, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
         0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x64, 0x64, 0x64, 0x64, 0x64
     });
-    R result(data.size() * 3 / 4 + 2, 0);
+    R result(data.size() * 3 / 4 + 2, typename R::value_type{});
     auto it = result.begin();
     std::array<uint8_t, 4> group{};
     auto groupPos = group.begin();

@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
 name: CI
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 env:
   BUILD_NUMBER: ${{ github.run_number }}
   CMAKE_BUILD_PARALLEL_LEVEL: 4
@@ -18,12 +21,16 @@ jobs:
   macos:
     name: Build on macOS for ${{ matrix.target }}
     runs-on: xcode-27
+    timeout-minutes: 120
     strategy:
       matrix:
         target: [macos, iphoneos, iphonesimulator]
     steps:
-    - name: Checkout
-      uses: actions/checkout@v6
+    - &checkout
+      name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Install dependencies
       run: |
         brew update
@@ -37,7 +44,7 @@ jobs:
         sudo rm -rf /Library/Frameworks/Python.framework/Versions/3.14
     - name: Cache
       if: matrix.target == 'macos'
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: cache
       with:
         path: cache
@@ -52,10 +59,15 @@ jobs:
       shell: bash
       run: |
         BASELINE=$(jq -r '."builtin-baseline"' vcpkg.json)
-        git -C "$VCPKG_INSTALLATION_ROOT" fetch --quiet origin "$BASELINE"
+        if git -C "$VCPKG_INSTALLATION_ROOT" cat-file -e "$BASELINE^{commit}" 2>/dev/null; then
+          echo "vcpkg baseline $BASELINE already present"
+        else
+          echo "Fetching vcpkg baseline $BASELINE"
+          git -C "$VCPKG_INSTALLATION_ROOT" fetch --quiet origin "$BASELINE"
+        fi
         git -C "$VCPKG_INSTALLATION_ROOT" reset --quiet --hard "$BASELINE"
     - name: Cache vcpkg
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ github.workspace }}/vcpkg_cache
         key: vcpkg-${{ matrix.target }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*.cmake', 'prepare_osx_build_environment.sh') }}-${{ steps.image.outputs.version }}
@@ -101,7 +113,7 @@ jobs:
         xcrun simctl bootstatus "$UDID" -b
         ctest --preset iphonesimulator
     - name: Archive artifacts
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ matrix.target }}
         path: |
@@ -110,16 +122,16 @@ jobs:
   android:
     name: Build on Ubuntu for ${{ matrix.target }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     strategy:
       matrix:
         target: [androidarm, androidarm64, androidx86_64]
     steps:
-    - name: Checkout
-      uses: actions/checkout@v6
+    - *checkout
     - *runner-image
     - *update-vcpkg
     - name: Cache vcpkg
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ github.workspace }}/vcpkg_cache
         key: vcpkg-${{ matrix.target }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*.cmake') }}-${{ steps.image.outputs.version }}
@@ -134,7 +146,7 @@ jobs:
         cmake --build --preset ${{ matrix.target }} --target install/strip
         zip -q -r libdigidocpp.${{ matrix.target }}.zip libdigidocpp.${{ matrix.target }}
     - name: Archive artifacts
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ matrix.target }}
         path: |
@@ -142,6 +154,7 @@ jobs:
   fedora:
     name: Build on Fedora ${{ matrix.container }}
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     continue-on-error: ${{ matrix.container == 'rawhide' }}
     container: fedora:${{ matrix.container }}
     strategy:
@@ -152,8 +165,7 @@ jobs:
       run: |
         dnf install -y --setopt=install_weak_deps=False \
           ${FEDORA_DEPS} ninja-build doxygen boost-devel swig python3-devel java-25-openjdk-devel rpm-build
-    - name: Checkout
-      uses: actions/checkout@v6
+    - *checkout
     - name: Build
       run: |
         cmake --preset default -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_SYSCONFDIR=/etc
@@ -162,13 +174,14 @@ jobs:
     - name: Test
       run: ctest --preset default
     - name: Archive artifacts
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: fedora_${{ matrix.container }}
         path: build/default/*.rpm
   ubuntu:
     name: Build on ${{ matrix.dist }} ${{ matrix.ver }} ${{ matrix.arch }}
     runs-on: ubuntu-24.04${{ matrix.arch == 'arm64' && '-arm' || '' }}
+    timeout-minutes: 120
     container: ${{ matrix.dist }}:${{ matrix.ver }}
     strategy:
       matrix:
@@ -199,8 +212,7 @@ jobs:
         echo 'path-exclude=/usr/share/doc/*'      >> /etc/dpkg/dpkg.cfg.d/99-nodocs
         echo 'path-exclude=/usr/share/doc-base/*' >> /etc/dpkg/dpkg.cfg.d/99-nodocs
         apt update -qq && apt install --no-install-recommends -y lsb-release build-essential devscripts debhelper lintian pkg-config ${UBUNTU_DEPS} doxygen swig openjdk-${{ matrix.java }}-jdk-headless libpython3-dev python3-setuptools libboost-test-dev
-    - name: Checkout
-      uses: actions/checkout@v6
+    - *checkout
     - name: Setup changelog
       run: |
         export VERSION=$(grep project CMakeLists.txt | egrep -o "([0-9]{1,}\.)+[0-9]{1,}")
@@ -213,17 +225,18 @@ jobs:
     - name: Lintian
       run: lintian *.deb;
     - name: Archive artifacts
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ matrix.dist }}_${{ matrix.ver }}_${{ matrix.arch }}
         path: libdigidocpp*.*
   windows-tools:
     name: Prepare Windows tools
     runs-on: windows-2025-vs2026
+    timeout-minutes: 120
     steps:
     - name: Cache tools
       id: tools
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: &windows-tools |
           python/
@@ -240,7 +253,7 @@ jobs:
           @{ arch = 'x64'; file = "python-$version-amd64.zip"; sha256 = 'b26ca4b4ee51e157836049934d2b8eabd55939be296f3130254251b6df96ec2f' },
           @{ arch = 'arm64'; file = "python-$version-arm64.zip"; sha256 = '43b2c7f1c74bdbe4523e93ff9107d5a4506fb89c9440407323ba39e437ae459f' }
         )) {
-          curl.exe -fsSL --retry 5 -o "$($p.file)" "https://www.python.org/ftp/python/$version/$($p.file)"
+          curl.exe -sS --fail-with-body -L --retry 5 --proto '=https' --proto-redir '=https' -o "$($p.file)" "https://www.python.org/ftp/python/$version/$($p.file)"
           if((Get-FileHash "$($p.file)" -Algorithm SHA256).Hash -ne $p.sha256) {
             throw "$($p.file) checksum mismatch"
           }
@@ -250,7 +263,7 @@ jobs:
     - name: Download Doxygen
       if: steps.tools.outputs.cache-hit != 'true'
       run: |
-        curl.exe -fsSL --retry 5 -o doxygen.zip https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0.windows.x64.bin.zip
+        curl.exe -sS --fail-with-body -L --retry 5 --proto '=https' --proto-redir '=https' -o doxygen.zip https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0.windows.x64.bin.zip
         if((Get-FileHash doxygen.zip -Algorithm SHA256).Hash -ne 'e84f54cfd49ef06b0b16536056dbec0c496323de28abcce53a4269463de35eaf') {
           throw 'doxygen.zip checksum mismatch'
         }
@@ -259,7 +272,7 @@ jobs:
     - name: Download SWIG
       if: steps.tools.outputs.cache-hit != 'true'
       run: |
-        curl.exe -fsSL --retry 5 -o swigwin.zip https://sourceforge.net/projects/swig/files/swigwin/swigwin-4.5.1/swigwin-4.5.1.zip/download
+        curl.exe -sS --fail-with-body -L --retry 5 --proto '=https' --proto-redir '=https' -o swigwin.zip https://sourceforge.net/projects/swig/files/swigwin/swigwin-4.5.1/swigwin-4.5.1.zip/download
         if((Get-FileHash swigwin.zip -Algorithm SHA256).Hash -ne '6a8662c063ba4d1e72beaecef24da4af3d631d73ffdde958fb42aa50fdefb962') {
           throw 'swigwin.zip checksum mismatch'
         }
@@ -269,10 +282,14 @@ jobs:
     name: Build on Windows
     needs: windows-tools
     runs-on: ${{ matrix.toolset == '143' && 'windows-2022' || 'windows-2025-vs2026' }}
+    timeout-minutes: 120
     strategy:
       matrix:
         toolset: [143, 145]
         platform: [x86, x64, arm64]
+        exclude:
+        - toolset: 145
+          platform: x86
         include:
         - platform: x86
           setenv: amd64_x86
@@ -287,12 +304,11 @@ jobs:
       VER_SUFFIX: .VS${{ matrix.toolset }}
       CXXFLAGS: '/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR' # https://github.com/actions/runner-images/issues/10004
     steps:
-    - name: Checkout
-      uses: actions/checkout@v6
+    - *checkout
     - *runner-image
     - *update-vcpkg
     - name: Cache vcpkg and WiX
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ${{ github.workspace }}/vcpkg_cache
@@ -301,12 +317,12 @@ jobs:
         key: vcpkg-${{ matrix.toolset }}-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}-${{ steps.image.outputs.version }}-wix-7.0.0
     - &restore-tools
       name: Restore tools
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: *windows-tools
         key: ${{ env.WINDOWS_TOOLS }}
         fail-on-cache-miss: true
-    - uses: actions/setup-java@v6
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:
         distribution: 'temurin'
         java-version: '17'
@@ -323,7 +339,7 @@ jobs:
           -python ${{ github.workspace }}/python `
           -acceptWixEULA
     - name: Archive artifacts
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: msi_${{ matrix.toolset }}_${{ matrix.platform }}
         path: ./*.msi
@@ -331,22 +347,22 @@ jobs:
     name: Static build on Windows
     needs: windows-tools
     runs-on: windows-2025-vs2026
+    timeout-minutes: 120
     env:
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg_cache,readwrite
       CXXFLAGS: '/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR'
       PLATFORM: x64
     steps:
-    - name: Checkout
-      uses: actions/checkout@v6
+    - *checkout
     - *runner-image
     - *update-vcpkg
     - name: Cache vcpkg
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ github.workspace }}/vcpkg_cache
         key: vcpkg-static-${{ env.PLATFORM }}-${{ hashFiles('vcpkg.json') }}-${{ steps.image.outputs.version }}
     - *restore-tools
-    - uses: actions/setup-java@v5
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:
         distribution: 'temurin'
         java-version: '17'
@@ -368,15 +384,15 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 120
     permissions:
       contents: read
       pages: write
       id-token: write
     steps:
-    - name: Checkout
-      uses: actions/checkout@v6
+    - *checkout
     - name: Setup Pages
-      uses: actions/configure-pages@v5
+      uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
     - name: Install dependencies
       run: sudo apt update -qq && sudo apt install --no-install-recommends -y doxygen ${UBUNTU_DEPS}
     - name: Build docs
@@ -384,30 +400,38 @@ jobs:
         cmake -B build -S .
         cmake --build build --target docs
     - name: Upload artifact
-      uses: actions/upload-pages-artifact@v5
+      uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
       with:
         name: github-pages-${{ github.run_attempt }}
         path: ./build/doc
     - name: Deploy to GitHub Pages
       id: deployment
-      uses: actions/deploy-pages@v5
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
       with:
         artifact_name: github-pages-${{ github.run_attempt }}
   coverity:
     name: Run Coverity tests
     if: github.repository == 'open-eid/libdigidocpp' && contains(github.ref, 'coverity_scan')
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     env:
-      TOKEN: ${{ secrets.COVERITY_SCAN_TOKEN }}
       PROJECTNAME: ${{ github.repository }}
     steps:
-    - name: Checkout
-      uses: actions/checkout@v6
+    - *checkout
     - name: Install dependencies
       run: sudo apt update -qq && sudo apt install --no-install-recommends -y curl ca-certificates ${UBUNTU_DEPS}
     - name: Download Coverity Build Tool
+      env:
+        TOKEN: ${{ secrets.COVERITY_SCAN_TOKEN }}
       run: |
-        curl --silent --data "token=$TOKEN&project=$PROJECTNAME" -o cov-analysis-linux64.tar.gz https://scan.coverity.com/download/cxx/linux64
+        curl --fail-with-body --show-error --silent --location \
+          --proto '=https' \
+          --proto-redir '=https' \
+          --retry 3 \
+          --data-urlencode "token=$TOKEN" \
+          --data-urlencode "project=$PROJECTNAME" \
+          --output cov-analysis-linux64.tar.gz \
+          https://scan.coverity.com/download/cxx/linux64
         mkdir cov-analysis-linux64
         tar xzf cov-analysis-linux64.tar.gz --strip 1 -C cov-analysis-linux64
     - name: Build
@@ -418,26 +442,31 @@ jobs:
           -DCMAKE_DISABLE_FIND_PACKAGE_Doxygen=YES
         export PATH=$PWD/cov-analysis-linux64/bin:$PATH
         cov-build --dir cov-int cmake --build build
+        tar czf upload.tgz cov-int
     - name: Submit the result to Coverity Scan
+      env:
+        TOKEN: ${{ secrets.COVERITY_SCAN_TOKEN }}
       run: |
-        tar czvf upload.tgz cov-int
-        curl --silent \
-          --form project=$PROJECTNAME \
-          --form token=$TOKEN \
-          --form email=eid-teenusehaldus@ria.ee \
-          --form file=@upload.tgz \
-          --form version=master \
-          --form description="Github Actions CI build" \
-          https://scan.coverity.com/builds?project=$PROJECTNAME
+        curl --fail-with-body --show-error --silent --location \
+          --proto '=https' \
+          --proto-redir '=https' \
+          --form "project=$PROJECTNAME" \
+          --form "token=$TOKEN" \
+          --form "email=eid-teenusehaldus@ria.ee" \
+          --form "file=@upload.tgz" \
+          --form "version=master" \
+          --form "description=Github Actions CI build" \
+          "https://scan.coverity.com/builds?project=$PROJECTNAME"
   codeql:
+    # CodeQL stays on the moving v4 tag, which GitHub updates with each CodeQL release; other actions are pinned
     name: Run CodeQL tests
     if: github.repository == 'open-eid/libdigidocpp'
     runs-on: ubuntu-26.04
+    timeout-minutes: 120
     permissions:
       security-events: write
     steps:
-    - name: Checkout
-      uses: actions/checkout@v6
+    - *checkout
     - name: Install dependencies
       run: sudo apt update -qq && sudo apt install --no-install-recommends -y ${UBUNTU_DEPS}
     - name: Initialize CodeQL
@@ -460,7 +489,7 @@ jobs:
         upload: False
         output: sarif-results
     - name: Filter results
-      uses: advanced-security/filter-sarif@v1
+      uses: advanced-security/filter-sarif@2da736ff05ef065cb2894ac6892e47b5eac2c3c0 # v1.1
       with:
         patterns: |
           -src/json.hpp

@@ -126,6 +126,11 @@ its first save otherwise.
 
 It is possible to add a signature to a container only if it contains at least one data file, multiple signatures can be added to a single container. The signer's certificate and PIN code to access the private signature key are required during signing.
 
+When constructing a digidoc::X509Cert from DER bytes or a DER file, supply
+one certificate. The library rejects trailing bytes, including padding and
+additional certificates. When reading a padded card file, pass only the bytes
+of the DER certificate. Pass each certificate in a chain separately.
+
 > [!NOTE]
 > During signing, the library uses trusted lists (TSLs) to identify trusted
 > certificates. The [configuration guide](configuration.md) describes TSL
@@ -147,6 +152,9 @@ The signer searches up to 1024 certificates on each token it can open. Signing
 requires an RSA or EC key whose type the driver can report. If the signer
 logs in, it requests logout even when signing fails. It skips logout if the
 driver reports an existing login.
+
+The signer skips certificates it cannot read, including those with trailing
+bytes, and continues the search.
 
 If you would like to add PIN insertion dialog window for the signer to enter the PIN code then you can write a new class which extends the PKCS11Signer class, overwrite the `std::string pin(const X509Cert &cert)` method and write your own PIN dialog implementation code there.
 
@@ -197,6 +205,11 @@ TS profile, the time-stamping service. Set any custom values during
 [initialization](#initialization) using the
 [configuration guide](configuration.md). The default time-stamping service
 is https://eid-dd.ria.ee/ts.
+
+During signing and validity extension, the library expects each OCSP or
+time-stamping service response body to contain exactly one response.
+Trailing bytes cause the operation to fail.
+
 Container holds the Signature object reference and there is no need cleanup memory.
 
 ```cpp
@@ -474,7 +487,14 @@ Since version 4.5.0, digidoc::Container::extendContainerValidity provides the hi
 - an ASiC-S TimeStampToken is extended in place with an ASiC archive manifest and a new time-stamp token;
 - when in-place extension is unsuitable, the original container is embedded as the data file of a new timestamped ASiC-S container.
 
-Only signatures with an Estonian signing certificate are considered for in-place extension, and e-seal signatures are skipped. A container with no applicable Estonian signatures, or with only T-level signatures lacking OCSP validation data, cannot be extended by this workflow.
+Only signatures with an Estonian signing certificate are considered for
+in-place extension, and e-seal signatures are skipped. A container with no
+applicable Estonian signatures, or with only T-level signatures lacking OCSP
+validation data, cannot be extended by this workflow.
+
+Since version 4.6.0, if the library cannot read the ASiC-S time-stamp token
+or the `SignatureTimeStamp` of an ASiC-E signature it checks for extension,
+it reports a time-stamp error and stops without wrapping the container.
 
 ```cpp
 auto doc = digidoc::Container::openPtr("signed-document.asice");

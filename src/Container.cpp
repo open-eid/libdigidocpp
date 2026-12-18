@@ -354,12 +354,15 @@ unique_ptr<Container> Container::createPtr(const std::string &path)
  *
  * Containers where all considered EE signatures are T-level (time-stamp profile without OCSP)
  * cannot be extended and will throw. Containers with no Estonian signing certificates will throw.
+ * Since 4.6.0, extension fails if the ASiC-S time-stamp token or an ASiC-E signature
+ * time-stamp token checked for extension cannot be read.
  *
  * @param doc container whose signatures are to be extended.
  * @param signer signer used to create the new timestamp; its profile will be set automatically.
  * @param extendedCount set to the number of signatures extended in place; 0 if the container was wrapped.
  * @return new ASiC-S container if wrapping was necessary; empty unique_ptr if extended in place.
- * @throws Exception if the container has no signatures, no EE signatures, all signatures are T-level, or extension fails.
+ * @throws Exception if the container has no signatures, no EE signatures, all signatures are T-level,
+ *     a required time-stamp token cannot be read, or extension fails.
  * @since 4.5.0
  */
 std::unique_ptr<Container> Container::extendContainerValidity(Container &doc, Signer *signer, size_t &extendedCount) try
@@ -381,6 +384,8 @@ std::unique_ptr<Container> Container::extendContainerValidity(Container &doc, Si
         for(Signature *s: signatures)
         {
             auto signingCert = s->signingCertificate();
+            if(!signingCert && s->profile() == ASiC_S::ASIC_TST_PROFILE)
+                THROW("Time-stamp token cannot be read, cannot extend validity");
             if(signingCert.subjectName("C") != "EE" ||
                 contains(signingCert.qcStatements(), digidoc::X509Cert::QCT_ESEAL))
                 continue;
@@ -395,12 +400,15 @@ std::unique_ptr<Container> Container::extendContainerValidity(Container &doc, Si
                 break;
             }
 
-            if(auto list = s->ArchiveTimeStamps(); !list.empty() && !list.back().cert.isValid())
+            auto tsCert = s->TimeStampCertificate();
+            if(!tsCert)
+                THROW("Time-stamp token cannot be read, cannot extend validity");
+            if(auto list = s->ArchiveTimeStamps(); !list.empty() && (!list.back().cert || !list.back().cert.isValid()))
             {
                 extendInPlace = false;
                 break;
             }
-            else if(list.empty() && (!s->TimeStampCertificate().isValid() || !signingCert.isValid()))
+            else if(list.empty() && (!tsCert.isValid() || !signingCert.isValid()))
             {
                 extendInPlace = false;
                 break;

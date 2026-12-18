@@ -80,8 +80,7 @@ OCSP::OCSP(const X509Cert &cert, const X509Cert &issuer, const std::string &user
         THROW("OCSP service responded - Forbidden");
     if(!result)
         THROW("Failed to send OCSP request");
-    const auto *p2 = (const unsigned char*)result.content.c_str();
-    resp.reset(d2i_OCSP_RESPONSE(nullptr, &p2, long(result.content.size())));
+    resp = d2i<d2i_OCSP_RESPONSE, OCSP_RESPONSE_free>(result.content);
     if(!resp)
         THROW_OPENSSLEXCEPTION("Failed to parse OCSP response.");
 
@@ -119,12 +118,9 @@ OCSP::OCSP(const X509Cert &cert, const X509Cert &issuer, const std::string &user
 }
 
 OCSP::OCSP(const unsigned char *data, size_t size)
-    : resp(nullptr, OCSP_RESPONSE_free)
+    : resp(d2i<d2i_OCSP_RESPONSE, OCSP_RESPONSE_free>(data, size))
     , basic(nullptr, OCSP_BASICRESP_free)
 {
-    if(size == 0)
-        return;
-    resp.reset(d2i_OCSP_RESPONSE(nullptr, &data, long(size)));
     if(resp)
         basic.reset(OCSP_response_get1_basic(resp.get()));
 }
