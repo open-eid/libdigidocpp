@@ -113,9 +113,14 @@ for more information).
 - `pkcs11.driver.path` – PKCS#11 driver library to be used when communicating
   with the smart card.
 
-  With Estonian ID cards for example, the following PKCS#11 libraries are used:
-  - `opensc-pkcs11.so` (used in Linux environment)
-  - `opensc-pkcs11.dll` (used in Windows environment)
+  The default OpenSC driver name is `opensc-pkcs11.so` on Linux and
+  `opensc-pkcs11.dll` on Windows. On Windows, the loader looks for a driver
+  name in the application directory, System32 and directories
+  explicitly added by the application. If you previously relied on the
+  working directory or `PATH`, set `pkcs11.driver.path` to the full path of
+  the driver DLL. The loader also searches that DLL's directory for its
+  dependencies. Even with a full driver path, the driver fails to load if a
+  required DLL can only be found through `PATH`.
 
 ### Trust anchor/TSL settings {#CA-settings}
 

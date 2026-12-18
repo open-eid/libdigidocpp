@@ -421,6 +421,10 @@ static int printUsage(const char *executable)
 #endif
     << "      --pkcs11[=]    - Use PKCS#11 (default on Linux and macOS)." << endl
     << "                       Default driver: " << CONF(PKCS11Driver) << endl
+#ifdef _WIN32
+    << "                       Windows searches the tool directory and System32." << endl
+    << "                       For other locations, specify the full driver path." << endl
+#endif
     << "      --pkcs12=      - pkcs12 signer certificate (use --pin for password)" << endl
     << "      --pin=         - PIN or PKCS#12 password." << endl
     << "                       PKCS#11 prompts if login requires a PIN supplied by the tool." << endl

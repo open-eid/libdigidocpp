@@ -15,6 +15,9 @@
 
 #include <openssl/evp.h>
 
+#include <array>
+#include <string_view>
+
 #ifdef _WIN32
 #include <Windows.h>
 #else
@@ -24,40 +27,44 @@
 using namespace digidoc;
 using namespace std;
 
-class PKCS11Signer::Private
+struct PKCS11Signer::Private
 {
-public:
 #ifdef _WIN32
-    bool load(const string &driver)
+    CK_C_GetFunctionList load(const string &driver) noexcept
     {
 #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
-        return (h = LoadLibraryW(util::File::encodeName(driver).c_str())) != 0;
+        const auto path = util::File::encodeName(driver);
+        DWORD flags = LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+        if(path.is_absolute())
+            flags |= LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR;
+        h = LoadLibraryExW(path.c_str(), nullptr, flags);
+        return h ? CK_C_GetFunctionList(GetProcAddress(h, "C_GetFunctionList")) : nullptr;
 #else
-        return false;
+        return nullptr;
 #endif
     }
 
-    void* resolve(const char *symbol) const
-    { return h ? (void*)GetProcAddress(h, symbol) : nullptr; }
-
-    void unload()
-    { if(h) FreeLibrary(h); h = {}; }
-
-    HINSTANCE h {};
+    HMODULE h {};
 #else
-    bool load(const string &driver)
-    { return (h = dlopen(driver.c_str(), RTLD_LAZY)); }
-
-    void* resolve(const char *symbol) const
-    { return h ? dlsym(h, symbol) : nullptr; }
-
-    void unload()
-    { if(h) dlclose(h); h = {}; }
+    CK_C_GetFunctionList load(const string &driver) noexcept
+    {
+        h = dlopen(driver.c_str(), RTLD_LAZY);
+        return h ? CK_C_GetFunctionList(dlsym(h, "C_GetFunctionList")) : nullptr;
+    }
 
     void *h {};
 #endif
 
-    ~Private() { OPENSSL_cleanse(pin.data(), pin.size()); }
+    ~Private() noexcept
+    {
+        OPENSSL_cleanse(pin.data(), pin.size());
+        if(h)
+#ifdef _WIN32
+            FreeLibrary(h);
+#else
+            dlclose(h);
+#endif
+    }
 
     CK_FUNCTION_LIST *f {};
     struct SignSlot
@@ -73,7 +80,6 @@ template<typename> struct function_traits;
 template<typename R, typename C, typename... Ps>
 struct function_traits<R (*C::*)(Ps...)>
 {
-    using return_type = R;
     using arg_types = std::tuple<Ps...>;
     static constexpr std::size_t nargs = sizeof...(Ps);
 };
@@ -88,64 +94,86 @@ static auto PKCS11List(CK_FUNCTION_LIST *f, Args&&... args)
     if((f->*Getter)(args..., static_cast<T*>(nullptr), &count) != CKR_OK || count == 0)
         return result;
     result.resize(size_t(count));
-    if((f->*Getter)(args..., result.data(), &count) != CKR_OK)
+    if((f->*Getter)(args..., result.data(), &count) != CKR_OK || count > result.size())
         result.clear();
+    else
+        result.resize(size_t(count));
     return result;
 }
 
 struct PKCS11Session
 {
-    PKCS11Session(CK_FUNCTION_LIST *_f, CK_SLOT_ID slot)
+    PKCS11Session(CK_FUNCTION_LIST *_f, CK_SLOT_ID slot) noexcept
         : f(_f)
     {
-        f->C_OpenSession(slot, CKF_SERIAL_SESSION, nullptr, nullptr, &handle);
+        if(f->C_OpenSession(slot, CKF_SERIAL_SESSION, nullptr, nullptr, &handle) != CKR_OK)
+            handle = CK_INVALID_HANDLE;
     }
 
     DISABLE_COPY(PKCS11Session);
 
-    ~PKCS11Session()
+    ~PKCS11Session() noexcept
     {
-        if(handle)
+        if(ownsLogin)
+            f->C_Logout(handle);
+        if(handle != CK_INVALID_HANDLE)
             f->C_CloseSession(handle);
     }
 
     vector<CK_BYTE> attribute(CK_OBJECT_HANDLE obj, CK_ATTRIBUTE_TYPE type) const;
     vector<CK_OBJECT_HANDLE> findObject(CK_OBJECT_CLASS cls, const vector<CK_BYTE> &id = {}) const;
-    operator bool() const { return handle != CK_INVALID_HANDLE; }
+    explicit operator bool() const { return handle != CK_INVALID_HANDLE; }
 
     CK_FUNCTION_LIST *f;
     CK_SESSION_HANDLE handle = CK_INVALID_HANDLE;
+    bool ownsLogin = false;
 };
 
 vector<CK_BYTE> PKCS11Session::attribute(CK_OBJECT_HANDLE obj, CK_ATTRIBUTE_TYPE type) const
 {
     vector<CK_BYTE> value;
     CK_ATTRIBUTE attr { type, nullptr, 0 };
-    if(f->C_GetAttributeValue(handle, obj, &attr, 1) != CKR_OK)
+    if(f->C_GetAttributeValue(handle, obj, &attr, 1) != CKR_OK ||
+        attr.ulValueLen == CK_UNAVAILABLE_INFORMATION || !attr.ulValueLen)
         return value;
     value.resize(size_t(attr.ulValueLen));
     attr.pValue = value.data();
-    if(f->C_GetAttributeValue(handle, obj, &attr, 1) != CKR_OK)
+    if(f->C_GetAttributeValue(handle, obj, &attr, 1) != CKR_OK || attr.ulValueLen > value.size())
         value.clear();
+    else
+        value.resize(size_t(attr.ulValueLen));
     return value;
 }
 
 vector<CK_OBJECT_HANDLE> PKCS11Session::findObject(CK_OBJECT_CLASS cls, const vector<CK_BYTE> &id) const
 {
-    CK_BBOOL _true = CK_TRUE;
-    vector<CK_ATTRIBUTE> attrs {
+    CK_BBOOL token = CK_TRUE;
+    auto attrs = std::to_array<CK_ATTRIBUTE>({
         { CKA_CLASS, &cls, sizeof(cls) },
-        { CKA_TOKEN, &_true, sizeof(_true) }
-    };
-    if(!id.empty())
-        attrs.push_back({ CKA_ID, CK_VOID_PTR(id.data()), CK_ULONG(id.size()) });
-    if(f->C_FindObjectsInit(handle, attrs.data(), CK_ULONG(attrs.size())) != CKR_OK)
+        { CKA_TOKEN, &token, sizeof(token) },
+        { CKA_ID, CK_VOID_PTR(id.data()), CK_ULONG(id.size()) }
+    });
+    if(f->C_FindObjectsInit(handle, attrs.data(), CK_ULONG(attrs.size() - (id.empty() ? 1 : 0))) != CKR_OK)
         return {};
 
-    CK_ULONG count = 32;
-    vector<CK_OBJECT_HANDLE> result(count);
-    CK_RV err = f->C_FindObjects(handle, result.data(), CK_ULONG(result.size()), &count);
-    result.resize(err == CKR_OK ? count : 0);
+    // Bounds the search when a driver never reports the end of the results
+    constexpr size_t maxObjects = 1024;
+    vector<CK_OBJECT_HANDLE> result;
+    array<CK_OBJECT_HANDLE, 32> batch;
+    for(CK_ULONG count = 0; result.size() < maxObjects;)
+    {
+        const auto capacity = CK_ULONG(min(batch.size(), maxObjects - result.size()));
+        if(f->C_FindObjects(handle, batch.data(), capacity, &count) != CKR_OK || count > capacity)
+        {
+            result.clear();
+            break;
+        }
+        if(!count)
+            break;
+        result.insert(result.end(), batch.begin(), batch.begin() + count);
+    }
+    if(result.size() >= maxObjects)
+        WARN("PKCS#11 object search stopped after %zu objects", result.size());
     f->C_FindObjectsFinal(handle);
     return result;
 }
@@ -171,49 +199,37 @@ vector<CK_OBJECT_HANDLE> PKCS11Session::findObject(CK_OBJECT_CLASS cls, const ve
 /**
  * Loads PKCS#11 driver.
  *
- * @param driver full path to the PKCS#11 driver (e.g. /usr/lib/opensc-pkcs11.so)
+ * On Windows, a driver name is resolved using the default DLL search directories,
+ * excluding the working directory and PATH. For an absolute path, the driver's
+ * directory is also searched for its dependencies.
+ *
+ * @param driver Driver name or full path, or empty to use Conf::PKCS11Driver().
  * @throws Exception exception is thrown if the provided PKCS#11 driver loading failed.
  */
 PKCS11Signer::PKCS11Signer(const string &driver)
     : d(make_unique<Private>())
 {
-    string load = driver;
-    if(driver.empty())
-        load = Conf::instance()->PKCS11Driver();
-
-    DEBUG("PKCS11Signer(driver = '%s')", load.c_str());
-    if(load.empty())
-        THROW("Failed to load driver for PKCS #11 engine: %s.", load.c_str());
-
-    if(!d->load(load))
-        THROW("Failed to load driver for PKCS #11 engine: %s.", load.c_str());
-
-    if(auto l = CK_C_GetFunctionList(d->resolve("C_GetFunctionList"));
-        !l ||
-        l(&d->f) != CKR_OK ||
-        d->f->C_Initialize(nullptr) != CKR_OK)
-        THROW("Failed to load driver for PKCS #11 engine: %s.", load.c_str());
+    const string module = driver.empty() ? Conf::instance()->PKCS11Driver() : driver;
+    DEBUG("PKCS11Signer(driver = '%s')", module.c_str());
+    if(auto getFunctions = module.empty() ? nullptr : d->load(module);
+        !getFunctions || getFunctions(&d->f) != CKR_OK || !d->f || d->f->C_Initialize(nullptr) != CKR_OK)
+        THROW("Failed to load driver for PKCS #11 engine: %s.", module.c_str());
 }
 
 /**
  * Unload PKCS#11 module and releases acquired memory.
  */
-PKCS11Signer::~PKCS11Signer()
+PKCS11Signer::~PKCS11Signer() noexcept
 {
-    if(!d->f)
-        return;
     d->f->C_Finalize(nullptr);
-    d->f = nullptr;
-    d->unload();
 }
 
 /**
  * @brief Reimplemented parent class method <code>digidoc::Signer::cert</code>
  *
- * Finds all slots connected with the computer, if the slots have tokens, lists all
- * certificates found in token. If there is more that 1 certificate lets the user
- * application select (by calling the <code>selectSignCertificate</code> callback
- * function) the certificate used for signing.
+ * Searches up to 1024 certificates on each token it can open. Calls
+ * selectSigningCertificate() with the eligible certificates and caches
+ * the selected certificate for subsequent calls.
  *
  * @throws Exception throws exception if failed to select the signing certificate. For example
  * no cards found or card has no certificate.
@@ -236,8 +252,10 @@ X509Cert PKCS11Signer::cert() const
     vector<Private::SignSlot> certSlotMapping;
     for(const CK_SLOT_ID &slot: slots)
     {
-        for(PKCS11Session session(d->f, slot);
-            CK_OBJECT_HANDLE obj: session.findObject(CKO_CERTIFICATE))
+        PKCS11Session session(d->f, slot);
+        if(!session)
+            continue;
+        for(CK_OBJECT_HANDLE obj: session.findObject(CKO_CERTIFICATE))
         {
             X509Cert x509(session.attribute(obj, CKA_VALUE));
             if(x509.isCA() || !x509.isValid() || !contains(x509.keyUsage(), X509Cert::NonRepudiation))
@@ -328,17 +346,19 @@ void PKCS11Signer::setPin(const string &pin)
 /**
  * @brief Reimplemented parent class method <code>digidoc::Signer::sign</code>
  *
- * Signs the digest provided using the selected certificate. If the certificate needs PIN,
- * the PIN is acquired by calling the callback function <code>pin</code>.
+ * Signs the digest using the selected certificate. When login is required,
+ * the signer uses the token's protected authentication path or calls pin().
+ * It calls C_Logout on success or failure only if its own login succeeded.
  *
  * @param method digest method to be used
  * @param digest digest to sign
  * @return signature signed result
- * @throws Exception throws exception if the signing operation failed.
+ * @throws Exception if the signing key type is unavailable or unsupported,
+ * or signing fails.
  */
 vector<unsigned char> PKCS11Signer::sign(const string &method, const vector<unsigned char> &digest) const
 {
-    DEBUG("sign(mehthod = %s, digest = length=%zu)", method.c_str(), digest.size());
+    DEBUG("sign(method = %s, digest = length=%zu)", method.c_str(), digest.size());
 
     if(!d->sign.certificate)
         THROW("Signing certificate is not selected.");
@@ -373,7 +393,9 @@ vector<unsigned char> PKCS11Signer::sign(const string &method, const vector<unsi
         }
         switch(rv)
         {
-        case CKR_OK: break;
+        case CKR_OK:
+            session.ownsLogin = true;
+            break;
         case CKR_USER_ALREADY_LOGGED_IN: break;
         case CKR_CANCEL:
         case CKR_FUNCTION_CANCELED:
@@ -395,7 +417,8 @@ vector<unsigned char> PKCS11Signer::sign(const string &method, const vector<unsi
             throw e;
         }
         default:
-            Exception e(EXCEPTION_PARAMS("Failed to login to token '%s': %lu", token.label, rv));
+            const string_view label(reinterpret_cast<const char*>(token.label), sizeof(token.label));
+            Exception e(EXCEPTION_PARAMS("Failed to login to token '%.*s': %lu", STR_VIEW_FMT(label), rv));
             e.setCode(Exception::PINFailed);
             throw e;
         }
@@ -406,9 +429,13 @@ vector<unsigned char> PKCS11Signer::sign(const string &method, const vector<unsi
         THROW("Could not get key that matches selected certificate.");
 
     // Sign the digest.
-    CK_KEY_TYPE keyType = CKK_RSA;
+    CK_KEY_TYPE keyType {};
     CK_ATTRIBUTE attribute { CKA_KEY_TYPE, &keyType, sizeof(keyType) };
-    d->f->C_GetAttributeValue(session.handle, key.front(), &attribute, 1);
+    if(d->f->C_GetAttributeValue(session.handle, key.front(), &attribute, 1) != CKR_OK ||
+        attribute.ulValueLen != sizeof(keyType))
+        THROW("Failed to read signing key type.");
+    if(keyType != CKK_RSA && keyType != CKK_EC)
+        THROW("Unsupported signing key type.");
 
     CK_RSA_PKCS_PSS_PARAMS pssParams { CKM_SHA256, CKG_MGF1_SHA256, 0 };
     CK_MECHANISM mech { keyType == CKK_ECDSA ? CKM_ECDSA : CKM_RSA_PKCS, nullptr, 0 };
@@ -451,7 +478,6 @@ vector<unsigned char> PKCS11Signer::sign(const string &method, const vector<unsi
         THROW("Failed to sign digest");
 
     auto signature = PKCS11List<&CK_FUNCTION_LIST::C_Sign>(d->f, session.handle, data.data(), CK_ULONG(data.size()));
-    d->f->C_Logout(session.handle);
     if(signature.empty())
         THROW("Failed to sign digest");
     return signature;

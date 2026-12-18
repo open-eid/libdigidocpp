@@ -180,6 +180,8 @@ Signer role. This option may occur multiple times.
 .BR \-\-pkcs11 [=driver]
 Use PKCS#11 (default on Linux and macOS). If no driver is given, the configured default is
 ${PKCS11_MODULE}.
+On Windows, the loader searches the tool directory and System32.
+For other locations, specify the full driver path.
 .TP
 .BI \-\-pkcs12= file
 Use a PKCS#12 software token. The
