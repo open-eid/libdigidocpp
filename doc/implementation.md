@@ -67,7 +67,11 @@ such as `folder/test1.txt` still works where the format permits it.
 
 The archive time-stamp digest covers every signature reference, so a
 signature with an archive time-stamp fails validation when one of its
-references has a missing or empty `URI` attribute.
+references has a missing or empty `URI` attribute. The digest canonicalizes
+the `SignedProperties` element with the canonicalization transform of its
+Reference, and with the `CanonicalizationMethod` of the archive time-stamp only
+when that Reference has no transform, as [ETSI EN 319 132-1](#XAdES) clause
+5.5.2.2 requires.
 
 ## Certificate validation behavior {#cert-notes}
 
