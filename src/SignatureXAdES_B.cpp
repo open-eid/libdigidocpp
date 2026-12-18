@@ -14,11 +14,10 @@
 #include "util/algorithm.h"
 #include "util/log.h"
 #include "util/File.h"
+#include "util/text.h"
 
 #include <xmlsec/io.h>
 #include <xmlsec/errors.h>
-
-#include <regex>
 
 using namespace digidoc;
 using namespace digidoc::util;
@@ -512,8 +511,7 @@ void SignatureXAdES_B::validate(const string &policy) const
                 if(sdop && bdoc->mediaType() != ASiContainer::MIMETYPE_ASIC_S && i->second != file->mediaType())
                     EXCEPTION_ADD(exception, "Manifest datafile '%s' mime '%s' does not match signature mime '%s'",
                         file->fileName().c_str(), file->mediaType().c_str(), i->second.c_str());
-                static const regex reg(R"(([\w])*/([\w\-\+\.])*)");
-                if(!file->mediaType().empty() && !regex_match(file->mediaType(), reg))
+                if(!file->mediaType().empty() && !isMediaType(file->mediaType()))
                 {
                     Exception w(EXCEPTION_PARAMS("'%s' is not conformant mime-type string!", file->mediaType().c_str()));
                     w.setCode(Exception::MimeTypeWarning);

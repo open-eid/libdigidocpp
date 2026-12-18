@@ -20,7 +20,7 @@
 #include <crypto/X509Crypto.h>
 #include <util/DateTime.h>
 #include <util/log.h>
-#include <util/XMLText.h>
+#include <util/text.h>
 #include <util/ZipSerialize.h>
 
 #include <openssl/crypto.h>
@@ -2162,6 +2162,48 @@ BOOST_AUTO_TEST_CASE(XMLTextValidation)
         string_view{"\xEF\xBF\xBF", 3}    // U+FFFF
     })
         BOOST_CHECK(util::validateXMLText(value));
+}
+
+static constexpr array<string_view, 7> validMediaTypes {
+    "application/pdf",
+    "x-world/x-vrml",
+    "text/plain; charset=UTF-8",
+    "application/vnd.gov.sk.xmldatacontainer+xml; charset=UTF-8",
+    R"(text/plain;charset="utf-8"; format=flowed)",
+    R"(text/plain; name="a \"b\"; c")",
+    "text/plain;\ta=b ",
+};
+static_assert(ranges::all_of(validMediaTypes, util::isMediaType));
+static constexpr array<string_view, 17> invalidMediaTypes {
+    "",
+    "/",
+    "pdf",
+    "/pdf",
+    "application/",
+    " text/plain",
+    "text /plain",
+    "text/ plain",
+    "application/pdf;",
+    "application/pdf;charset",
+    "application/pdf; =x",
+    "application/pdf; a=",
+    "text/plain; a=b c",
+    "text/plain; a=b=c",
+    R"(text/plain; a="b)",
+    R"(text/plain; a="b\")",
+    "t\xC3\xABxt/plain",
+};
+static_assert(ranges::none_of(invalidMediaTypes, util::isMediaType));
+
+BOOST_AUTO_TEST_CASE(MediaTypeLongInput)
+{
+    string longSubtype = "application/";
+    longSubtype.append(1024 * 1024, 'a');
+    BOOST_CHECK(util::isMediaType(longSubtype));
+    string manyParameters = "text/plain";
+    for(size_t i = 0; i < 100000; ++i)
+        manyParameters += ";a=b";
+    BOOST_CHECK(util::isMediaType(manyParameters));
 }
 
 BOOST_AUTO_TEST_CASE(XMLTextEscapingAndParsing)
