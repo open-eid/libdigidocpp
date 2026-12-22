@@ -7,6 +7,7 @@
  */
 
 #include "SiVaContainer.h"
+#include "SiVaContainer_p.h"
 
 #include "ASiContainer.h"
 #include "Conf.h"
@@ -21,6 +22,7 @@
 #include "json.hpp"
 
 #include <fstream>
+#include <optional>
 #include <sstream>
 
 using namespace digidoc;
@@ -110,6 +112,8 @@ SiVaContainer::SiVaContainer(const string &path, ContainerOpenCB *cb, bool useHa
     unique_ptr<istream> ifs = make_unique<ifstream>(d->path = File::encodeName(path), ifstream::binary);
     auto fileName = File::fileName(path);
     istream *is = ifs.get();
+    optional<ZipSerialize> z;
+    vector<string_view> list;
     if(File::fileExtension(path, {"ddoc"}))
     {
         ifs = parseDDoc(*ifs, useHashCode);
@@ -122,33 +126,22 @@ SiVaContainer::SiVaContainer(const string &path, ContainerOpenCB *cb, bool useHa
     }
     else if(File::fileExtension(path, {"asice", "sce", "asics", "scs"}))
     {
-        ZipSerialize z(path, false);
-        if(d->mediaType = z.mimetype();
+        z.emplace(path, false);
+        if(d->mediaType = z->mimetype();
             d->mediaType != ASiContainer::MIMETYPE_ASIC_E && d->mediaType != ASiContainer::MIMETYPE_ASIC_S)
             throw UnknownFile {};
-        auto list = z.list();
-        if(none_of(list, [](string_view file) {
-                return file.starts_with("META-INF/") && util::File::fileExtension(file, {"p7s"});
-            }))
+        list = z->list();
+        // ETSI EN 319 162-1 names CAdES signatures META-INF/*signature*.p7s; SiVa ignores other .p7s files
+        if(none_of(list, isSiVaCAdESSignature))
             throw UnknownFile {};
-
-        for(string_view file: list)
-        {
-            if(file == "mimetype" || file.starts_with("META-INF/"))
-                continue;
-            if(const auto directory = File::directory(file);
-                directory.empty() || directory == "/" || directory == "./")
-            {
-                if(d->dataFiles.size() >= ASiContainer::MAX_DATA_FILES)
-                    THROW("Container exceeds maximum data file count of %zu", ASiContainer::MAX_DATA_FILES);
-                d->dataFiles.push_back(new DataFilePrivate(z, string(file), "application/octet-stream"));
-            }
-        }
+        const size_t dataFileCount = count_if(list.cbegin(), list.cend(), isSiVaRootDataFile);
+        if(dataFileCount > ASiContainer::MAX_DATA_FILES)
+            THROW("Container exceeds maximum data file count of %zu", ASiContainer::MAX_DATA_FILES);
     }
     else
         throw UnknownFile {};
 
-    validate(*is, string(fileName), cb, useHashCode);
+    validate(*is, fileName, cb, useHashCode, z ? &*z : nullptr, list);
 }
 
 SiVaContainer::SiVaContainer(istream &ddoc, const string &fileName, ContainerOpenCB *cb, bool useHashCode)
@@ -159,7 +152,8 @@ SiVaContainer::SiVaContainer(istream &ddoc, const string &fileName, ContainerOpe
     validate(*document, fileName, cb, useHashCode);
 }
 
-void SiVaContainer::validate(istream &document, const string &fileName, ContainerOpenCB *cb, bool useHashCode)
+void SiVaContainer::validate(istream &document, string_view fileName, ContainerOpenCB *cb, bool useHashCode,
+    const ZipSerialize *zip, const vector<string_view> &list)
 {
     if(useHashCode && cb && !cb->validateOnline())
         THROW("Online validation disabled");
@@ -205,7 +199,11 @@ void SiVaContainer::validate(istream &document, const string &fileName, Containe
         throw e;
     }
 
-    for(const json &signature: result["validationReport"]["validationConclusion"]["signatures"])
+    const auto &reportSignatures = result["validationReport"]["validationConclusion"]["signatures"];
+    if(zip && (!reportSignatures.is_array() || reportSignatures.empty()))
+        THROW("SiVa did not report signatures for the ASiC container");
+    set<string, less<>> signedFiles;
+    for(const json &signature: reportSignatures)
     {
         auto s = unique_ptr<SignatureSiVa>(new SignatureSiVa);
         s->_id = signature["id"];
@@ -270,8 +268,37 @@ void SiVaContainer::validate(istream &document, const string &fileName, Containe
                 code = Exception::DataFileNameSpaceWarning;
             s->_warnings.emplace_back(EXCEPTION_PARAMS("%s", message.c_str())).setCode(code);
         }
+        if(zip)
+        {
+            try
+            {
+                // Omits ARCHIVED scopes: they name files inside a signed ZIP data file, not container entries
+                const auto covered = requireSiVaSignatureScopes(signature);
+                for(const string &name: covered)
+                {
+                    if(find(list.cbegin(), list.cend(), name) == list.cend())
+                        s->_exceptions.emplace_back(EXCEPTION_PARAMS("Signed data file '%s' is not listed in container", name.c_str()));
+                    signedFiles.insert(name);
+                }
+                // Like local ASiC validation, every signature must cover every data file
+                for(string_view file: uncoveredSiVaDataFiles(list, covered))
+                    s->_exceptions.emplace_back(EXCEPTION_PARAMS("Data file '%.*s' is not covered by the signature", STR_VIEW_FMT(file)));
+            }
+            catch(const Exception &e)
+            {
+                s->_exceptions.push_back(e);
+            }
+        }
         d->signatures.push_back(s.release());
     }
+
+    if(!zip)
+        return;
+    // Verify skipped entries too: a descriptor can otherwise hide local files
+    // beyond the actual DEFLATE end inside the declared compressed size.
+    extractSiVaDataFiles(*zip, list, signedFiles, [&](string_view file) {
+        d->dataFiles.push_back(new DataFilePrivate(*zip, string(file), "application/octet-stream"));
+    });
 }
 
 SiVaContainer::~SiVaContainer() = default;

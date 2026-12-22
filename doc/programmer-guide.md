@@ -310,6 +310,14 @@ when the container is destroyed.
 > Other network access, such as TSL updates, can still occur.
 > See the [implementation notes](implementation.md).
 
+For SiVa-validated ASiC containers, digidoc::Container::dataFiles exposes only
+root-level files named in the reported signature scopes. Opening can succeed
+with signature validation errors, including missing scopes or incomplete
+data-file coverage. Validate each signature before trusting the exposed files;
+each signature must cover every data file. See the
+[implementation notes](implementation.md) sections on ASiC data-file exposure
+and coverage policy.
+
 Write a DigiDoc file (represented with a Container object) to file system with the following method:
 ```cpp
     digidoc::Container::save("<output-file's-path>");

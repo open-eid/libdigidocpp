@@ -174,6 +174,14 @@ together with the DDoc, whose data files and signatures are listed after
 validation by SiVa; with `--offline` it is opened as a plain time-stamped
 container and only its time-stamp is validated. Other network access, such as
 TSL updates, can still occur. BDOC 1.0 is not supported.
+
+For SiVa-validated ASiC containers, only root-level data files named in the
+reported signature scopes are listed and extracted. Each signature must cover
+every data file to validate successfully; an incomplete signature receives
+validation errors even if SiVa reports it valid. `--extractAll` still requires
+the SiVa request to obtain these scopes. See the ASiC data-file exposure section
+in the [implementation notes](implementation.md).
+
 General form of the command is:
 ```
 > digidoc-tool open <input-container-file>

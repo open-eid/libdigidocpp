@@ -18,6 +18,11 @@ PDF, legacy DDOC, and ASiC containers with CAdES signatures are validated
 through the SiVa Online Service. The
 .B \-\-offline
 option disables this service fallback.
+For SiVa-validated ASiC containers, only root-level data files named in the
+reported signature scopes are listed and extracted. Each signature must cover
+every data file to validate successfully. The
+.B \-\-extractAll
+option still requires the SiVa request for these containers.
 An ASiC-S time-stamp container that encloses a DDoc file is opened together
 with the DDoc, whose signatures are validated through SiVa.
 .PP
