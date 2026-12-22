@@ -6,12 +6,20 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <concepts>
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <utility>
 
 namespace digidoc
 {
+
+template<typename T>
+concept ByteType = std::same_as<T, char> || std::same_as<T, unsigned char> || std::same_as<T, std::byte>;
+
+template<class C>
+concept ByteContainer = ByteType<typename C::value_type>;
 
 template<typename C, typename P>
 [[nodiscard]]

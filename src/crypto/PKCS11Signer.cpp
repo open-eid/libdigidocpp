@@ -230,6 +230,7 @@ PKCS11Signer::~PKCS11Signer() noexcept
  * Searches up to 1024 certificates on each token it can open. Calls
  * selectSigningCertificate() with the eligible certificates and caches
  * the selected certificate for subsequent calls.
+ * Skips certificates that cannot be read, including those with trailing bytes.
  *
  * @throws Exception throws exception if failed to select the signing certificate. For example
  * no cards found or card has no certificate.
@@ -257,9 +258,15 @@ X509Cert PKCS11Signer::cert() const
             continue;
         for(CK_OBJECT_HANDLE obj: session.findObject(CKO_CERTIFICATE))
         {
-            X509Cert x509(session.attribute(obj, CKA_VALUE));
-            if(x509.isCA() || !x509.isValid() || !contains(x509.keyUsage(), X509Cert::NonRepudiation))
+            X509Cert x509;
+            try {
+                x509 = X509Cert(session.attribute(obj, CKA_VALUE));
+                if(!x509 || x509.isCA() || !x509.isValid() || !contains(x509.keyUsage(), X509Cert::NonRepudiation))
+                    continue;
+            } catch(const Exception &e) {
+                WARN("Skipping PKCS#11 certificate in slot %lu: %s", slot, e.msg().c_str());
                 continue;
+            }
             vector<CK_BYTE> id = session.attribute(obj, CKA_ID);
             if(session.findObject(CKO_PUBLIC_KEY, id).empty())
                 continue;

@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Estonian Information System Authority
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "actions/*"
+        update-types:
+          - minor
+          - patch
+      codeql:
+        patterns:
+          - "github/codeql-action/*"

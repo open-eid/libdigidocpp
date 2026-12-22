@@ -424,7 +424,12 @@ Input:
 ```
 
 ## Extending container validity {#Extending}
-Command "extend" adds new validity evidence and saves the result. Without `--signature`, it calls the high-level digidoc::Container::extendContainerValidity workflow: eligible ASiC-E or ASiC-S signatures are extended in place, or the original container is wrapped in a new timestamped ASiC-S container when necessary.
+The `extend` command adds new validity evidence and saves the result. Without
+`--signature`, it calls digidoc::Container::extendContainerValidity to extend
+eligible ASiC-E or ASiC-S signatures in place or wrap the original container
+in a new timestamped ASiC-S container when necessary. If it cannot read the
+ASiC-S time-stamp token or an ASiC-E signature time-stamp it checks for
+extension, it reports an error and stops without saving.
 
 ```
 > digidoc-tool extend demo-container.asice

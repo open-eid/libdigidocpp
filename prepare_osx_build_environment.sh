@@ -5,6 +5,7 @@
 set -e
 
 OPENSSL_DIR=openssl-3.5.10
+OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
 case "$@" in
 *android*|*iphone*|*simulator*)
@@ -22,8 +23,9 @@ esac
 function openssl {
     echo Building ${OPENSSL_DIR}
     if [ ! -f ${OPENSSL_DIR}.tar.gz ]; then
-        curl -O -L https://www.openssl.org/source/${OPENSSL_DIR}.tar.gz
+        curl -O -sS --fail-with-body -L --retry 3 --proto '=https' --proto-redir '=https' https://www.openssl.org/source/${OPENSSL_DIR}.tar.gz
     fi
+    echo "${OPENSSL_SHA256}  ${OPENSSL_DIR}.tar.gz" | shasum -a 256 -c -
     rm -rf ${OPENSSL_DIR}
     tar xf ${OPENSSL_DIR}.tar.gz
     pushd ${OPENSSL_DIR}
