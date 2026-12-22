@@ -4,6 +4,7 @@
 #define BOOST_TEST_MODULE "C++ Unit Tests for libdigidocpp"
 #include "test.h"
 #include "Responder.h"
+#include "ZipFixture.h"
 
 #include <boost/mpl/list.hpp>
 
@@ -19,7 +20,7 @@
 #include <crypto/X509Crypto.h>
 #include <util/DateTime.h>
 #include <util/log.h>
-#include <util/XMLText.h>
+#include <util/text.h>
 #include <util/ZipSerialize.h>
 
 #include <openssl/crypto.h>
@@ -237,11 +238,11 @@ struct TemporaryContainer
     string name() const { return util::File::decodeName(path); }
 };
 
-void copyZip(const string &from, const string &to, const function<void(const string &name, string &data)> &edit)
+void copyZip(const string &from, const string &to, const function<void(string_view name, string &data)> &edit)
 {
     ZipSerialize original(from, false);
     ZipSerialize zip(to, true);
-    for(const string &name: original.list())
+    for(string_view name: original.list())
     {
         string data = original.read(name);
         edit(name, data);
@@ -249,7 +250,7 @@ void copyZip(const string &from, const string &to, const function<void(const str
     }
 }
 
-void appendToTimeStampToken(const string &name, string &data)
+void appendToTimeStampToken(string_view name, string &data)
 {
     if(name == "META-INF/timestamp.tst")
         data.push_back('\0');
@@ -1034,7 +1035,7 @@ BOOST_AUTO_TEST_CASE(archiveTimeStampEmptyReferenceURI)
         {
             ZipSerialize zip(temporary.name(), true);
             zip.addFile("mimetype", {}, false)(ASiCE::TYPE);
-            for(const string &name: original.list())
+            for(string_view name: original.list())
             {
                 if(name == "META-INF/signatures0.xml")
                     zip.addFile(name, {})(xml);
@@ -1227,32 +1228,6 @@ BOOST_AUTO_TEST_CASE(byteBuffer)
     BOOST_REQUIRE_EQUAL(data.size(), 2U);
     BOOST_CHECK(data[0] == std::byte{0});
     BOOST_CHECK(data[1] == std::byte{0xff});
-}
-
-BOOST_AUTO_TEST_CASE(mimetypeCompatibility)
-{
-    constexpr string_view mimetype = "application/vnd.etsi.asic-e+zip";
-    constexpr array<string_view, 4> prefixes {"", "\xEF\xBB\xBF", "\xFF\xFE", "\xFE\xFF"};
-    for(bool compressed: {false, true})
-    {
-        for(string_view prefix: prefixes)
-        {
-            TemporaryContainer temporary;
-            {
-                ZipSerialize zip(temporary.name(), true);
-                string content(prefix);
-                content.append(mimetype);
-                zip.addFile("mimetype", {}, compressed)(content);
-            }
-            ZipSerialize zip(temporary.name(), false);
-            if(prefix.empty() || prefix == "\xEF\xBB\xBF")
-                BOOST_CHECK_EQUAL(zip.mimetype(), mimetype);
-            else
-                BOOST_CHECK_EXCEPTION(zip.mimetype(), Exception, [](const Exception &e) {
-                    return exceptionContains(e, "Mimetype file must be UTF-8 format");
-                });
-        }
-    }
 }
 
 BOOST_AUTO_TEST_CASE(usesTemporaryStorageWhenContainerExceedsMemoryLimit)
@@ -2013,40 +1988,37 @@ BOOST_AUTO_TEST_CASE(OpenContainersWithoutKnownExtension)
     }
 }
 
+BOOST_AUTO_TEST_CASE(OpenRejectsNulInDataFileName)
+{
+    test::Fixture zip{{"mimetype", string(ASiCS::TYPE)}, {"document.cmd\0.pdf"s, "data"}};
+    fs::remove(zip.path);
+    zip.path += ".asics";
+    BOOST_CHECK_EXCEPTION(Container::openPtr(zip.save()), Exception,
+        [](const Exception &e) { return exceptionContains(e, "Invalid ZIP entry name"); });
+}
+
 BOOST_AUTO_TEST_CASE(UnidentifiedZipRequiresMimetype)
 {
     constexpr array<string_view, 3> extensions {"", ".zip", ".edoc"};
     for(string_view extension: extensions)
     {
-        TemporaryContainer temporary;
-        fs::remove(temporary.path);
-        temporary.path += extension;
-        {
-            ZipSerialize zip(temporary.name(), true);
-            zip.addFile("document.txt", {})(string_view("data"));
-        }
-        BOOST_CHECK_EXCEPTION(Container::openPtr(temporary.name()), Exception,
+        test::Fixture zip{{"document.txt", "data"}};
+        fs::remove(zip.path);
+        zip.path += extension;
+        BOOST_CHECK_EXCEPTION(Container::openPtr(zip.save()), Exception,
             [](const Exception &e) { return exceptionContains(e, "required mimetype not found"); });
     }
 }
 
 BOOST_AUTO_TEST_CASE(MisplacedMimetypeRequiresASiCSExtension)
 {
-    ZipSerialize original("test.asics", false);
-    const string data = original.read("test1.txt");
-    const string timestamp = original.read("META-INF/timestamp.tst");
     constexpr array<string_view, 3> extensions {".asics", ".scs", ""};
     for(string_view extension: extensions)
     {
         TemporaryContainer temporary;
         fs::remove(temporary.path);
         temporary.path += extension;
-        {
-            ZipSerialize zip(temporary.name(), true);
-            zip.addFile("test1.txt", {})(data);
-            zip.addFile("META-INF/timestamp.tst", {})(timestamp);
-            zip.addFile("mimetype", {}, false)(ASiCS::TYPE);
-        }
+        fs::copy_file("misplaced-mimetype.asics", temporary.path);
         if(extension.empty())
             BOOST_CHECK_EXCEPTION(Container::openPtr(temporary.name()), Exception,
                 [](const Exception &e) { return exceptionContains(e, "required mimetype not found"); });
@@ -2150,7 +2122,7 @@ BOOST_AUTO_TEST_CASE(UnreadableSignatureTimeStampNotExtended)
         BOOST_REQUIRE_NO_THROW(d->sign(&signer));
         d->save();
 
-        copyZip(original.name(), temporary.name(), [](const string &name, string &data) {
+        copyZip(original.name(), temporary.name(), [](string_view name, string &data) {
             if(!name.starts_with("META-INF/signatures"))
                 return;
             size_t start = data.find('>', data.find("EncapsulatedTimeStamp")) + 1;

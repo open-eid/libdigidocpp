@@ -56,6 +56,12 @@ the first ZIP entry must be `mimetype` and identify ASiC-S before the archive is
 handled as ASiC-S. Consequently, an extensionless ASiC-S file with a misplaced
 `mimetype` entry is rejected.
 
+A container without any `mimetype` entry does not open through
+`Container::openPtr`, although ASiC-S permits it. For `.asice`, `.sce`,
+`.asics` and `.scs` files, the check for CAdES signatures to send to SiVa
+reads `mimetype` first and fails; other files fall back to ASiC-E, which
+requires it.
+
 ## ZIP archive comment {#zip-archive-comment}
 
 When writing a container, libdigidocpp puts its application identification
@@ -72,6 +78,47 @@ such as `folder/test1.txt` still works where the format permits it.
 The archive time-stamp digest covers every signature reference, so a
 signature with an archive time-stamp fails validation when one of its
 references has a missing or empty `URI` attribute.
+
+## ZIP container reading {#zip-reading}
+
+The internal ZIP reader indexes entries from the central directory and checks
+their local headers when opening an archive. Names, compression flags and
+methods, sizes, CRC values and data descriptors must agree, allowing the
+placeholders used with data descriptors and ZIP64. Duplicate names,
+overlapping entries, unindexed gaps, data before the first indexed entry and
+trailing data beyond the end record's comment are rejected.
+
+Stored and DEFLATE-compressed entries are supported, including ZIP64 sizes
+and offsets. DEFLATE-compressed entries can use data descriptors, with or
+without their optional signature. Multi-disk archives, encrypted entries and
+other compression methods are unsupported.
+
+Some layouts that the ZIP specification permits are rejected because readers
+can interpret them differently. SiVa 3.11.3 rejects them as well:
+- a stored entry with a data descriptor, whose end cannot be found without
+  the central directory;
+- ZIP64 sizes in the local header of an entry with a data descriptor;
+- a ZIP64 extra field that appears without a `0xFFFFFFFF` marker in its
+  header, or holds values other than the marked ones. In a local header,
+  APPNOTE 4.5.3 requires both sizes in the field, so one marked size is
+  enough for both; the unmarked 32-bit size must then equal its 64-bit value;
+- a ZIP64 end record with extensible data;
+- an Info-ZIP Unicode Path extra field (`0x7075`), which gives an entry a
+  second name;
+- a name marked as UTF-8 (general purpose bit 11) that is not valid UTF-8;
+- a name with non-ASCII bytes that is not marked as UTF-8, so containers with
+  names in a legacy encoding, or in UTF-8 without the flag, do not open.
+
+Opening an archive checks its structure without decompressing entry contents.
+Each entry stream reads by offset on the shared archive handle and maintains
+its own decompression and CRC state.
+When an entry is fully read, the reader verifies its actual uncompressed size,
+CRC and compressed-stream boundary against the central directory. Entries
+that are not fully read do not receive these content checks.
+
+These are library acceptance rules. Archives tolerated by the previous
+minizip-based reader can now be rejected for inconsistent metadata or
+unsupported layouts.
 
 ## Certificate validation behavior {#cert-notes}
 
@@ -175,9 +222,9 @@ Libdigidocpp library depends on the software libraries listed below.
 - xmlsec (required) – Used for handling signature related components.
 - ZLIB (required) – Used when compressing and extracting ASiC files in ZIP
   format.
-- Minizip (required) – Used when creating and opening ZIP container for ASiC
-  file. If the component is not found from system then bundled version with
-  source code is used. Forms a part of ZLIB component.
+- Minizip (bundled) – Used when writing ZIP containers for ASiC files. The
+  bundled source is always used, so every build writes the same ZIP layout.
+  Reading uses the library's internal ZIP reader with ZLIB for decompression.
 - PKCS11 (optional) – Used for searching for default PKCS#11 driver in the
   system so that its path could be registered in configuration entries.
 - Doxygen (optional) – Used for generating API documentation from source code.

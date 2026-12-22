@@ -31,7 +31,7 @@ ASiC_S::ASiC_S(const string &path, const ZipSerialize &z, ContainerOpenCB *cb)
 {
     bool foundTimestamp = false;
     bool foundManifest = false;
-    for(const string &file: z.list())
+    for(string_view file: z.list())
     {
         zproperty(file) = z.properties(file);
         if(file == "mimetype")

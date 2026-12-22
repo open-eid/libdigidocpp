@@ -7,6 +7,8 @@
 
 namespace digidoc
 {
+    class DataFilePrivate;
+
     /**
      * Implements the BDOC specification of the signed digital document container.
      * Container can contain several files and all these files can be signed using
@@ -23,8 +25,8 @@ namespace digidoc
           static constexpr std::string_view ASIC_TMA_PROFILE = "time-mark-archive";
           static constexpr std::string_view ASIC_TSA_PROFILE = "time-stamp-archive";
 
-          ~ASiC_E() final;
-          std::vector<DataFile*> metaFiles() const;
+          ~ASiC_E() noexcept final;
+          const std::vector<std::unique_ptr<DataFilePrivate>> &metaFiles() const;
 
           void addAdESSignature(std::istream &data) final;
           Signature* prepareSignature(Signer *signer) final;
@@ -37,7 +39,7 @@ namespace digidoc
           ASiC_E(const std::string &path, bool create);
           DISABLE_COPY(ASiC_E);
           void canSave() final;
-          void loadSignatures(XMLDocument &&doc, const std::string &file);
+          void loadSignatures(XMLDocument &&doc, std::string_view file);
           void save(const ZipSerialize &s) final;
 
           class Private;

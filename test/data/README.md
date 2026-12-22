@@ -8,6 +8,8 @@
   The general unit suite validates S1 and checks that initialization and signature validation
   preserve the caller's default OpenSSL SHA-1 verification policy.
 
+* [misplaced-mimetype.asics](misplaced-mimetype.asics) - The entries of `test.asics` with the
+  `mimetype` entry stored last. ASiC-S opening accepts it only with an `.asics` or `.scs` extension.
 * `keyinfo-empty-cert.asice`, `certvalues-empty-cert.asice`, and
   `keyinfo-whitespace-cert.asice` - LT signatures with empty or whitespace-only supplemental
   certificate elements in KeyInfo or CertificateValues. The empty elements must

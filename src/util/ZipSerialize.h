@@ -8,10 +8,10 @@
 #include "log.h"
 
 #include <cstdint>
+#include <ctime>
 #include <memory>
 #include <string>
 #include <vector>
-#include <ctime>
 
 namespace digidoc
 {
@@ -20,12 +20,16 @@ namespace digidoc
  */
 class ZipSerialize
 {
+    struct Reader;
+    struct ReadImpl;
 public:
     static constexpr uint64_t MAX_ENTRY_SIZE = 1ULL*1024*1024*1024;
     static constexpr uint64_t MAX_TOTAL_SIZE = 2ULL*1024*1024*1024;
     static constexpr uint64_t MAX_DATA_SIZE = MAX_TOTAL_SIZE - 16ULL*1024*1024;
 
     struct Read {
+        Read(std::unique_ptr<ReadImpl> impl, size_t size) noexcept;
+        ~Read() noexcept;
         static constexpr size_t maxSize = 10UL*1024*1024;
         size_t operator ()(void *data, size_t size) const;
         template<ByteContainer T = std::string>
@@ -42,7 +46,7 @@ public:
         }
         template<ByteContainer T>
         constexpr operator T() const { return operator()<T>(); }
-        std::unique_ptr<void, int (*)(void*)> d;
+        std::unique_ptr<ReadImpl> d;
         size_t size;
     };
     struct Write {
@@ -61,18 +65,19 @@ public:
         unsigned long size;
     };
 
-    ZipSerialize(const std::string &path, bool create);
+    ZipSerialize(std::string_view path, bool create);
+    ZipSerialize(ZipSerialize &&) noexcept;
+    ~ZipSerialize() noexcept;
 
-    const std::vector<std::string>& list() const;
+    std::vector<std::string_view> list() const;
     Write addFile(std::string_view containerPath, const Properties &prop, bool compress = true) const;
     std::string mimetype() const;
     Read read(std::string_view file) const;
-    Properties properties(const std::string &file) const;
-    uint64_t totalUncompressedSize() const noexcept { return uncompressedSize; }
+    Properties properties(std::string_view file) const;
+    uint64_t totalUncompressedSize() const noexcept;
 
 private:
     std::unique_ptr<void, int(*)(void*)> d;
-    std::vector<std::string> entries;
-    uint64_t uncompressedSize = 0;
+    std::shared_ptr<Reader> reader;
 };
 }

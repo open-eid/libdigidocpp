@@ -140,14 +140,14 @@ int initXmlSecCallback()
 
             // Since xmlsec 1.3.13 the URI is passed as-is, older versions pass it percent-decoded
 #if VERSION_CHECK(XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR, XMLSEC_VERSION_SUBMINOR) >= VERSION_CHECK(1, 3, 13)
-            auto find = [uriName = File::fromUriPath(name)](auto files) -> const DataFile* {
+            auto find = [uriName = File::fromUriPath(name)](const auto &files) -> const DataFile* {
 #else
-            auto find = [uriName = string_view(name)](auto files) -> const DataFile* {
+            auto find = [uriName = string_view(name)](const auto &files) -> const DataFile* {
 #endif
-                for(const DataFile *file: files)
+                for(const auto &file: files)
                 {
                     if(file->fileName() == uriName)
-                        return file;
+                        return &*file;
                 }
                 return {};
             };
@@ -528,7 +528,7 @@ void SignatureXAdES_B::validate(const string &policy) const
         // ADoc signatures may also cover META-INF metadata files
         if(bdoc->mediaType() == ASiC_E::MIMETYPE_ADOC)
         {
-            for(const DataFile *file: static_cast<const ASiC_E*>(bdoc)->metaFiles())
+            for(const auto &file: static_cast<const ASiC_E*>(bdoc)->metaFiles())
                 signatureref.erase(file->fileName());
         }
 

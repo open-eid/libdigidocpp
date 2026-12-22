@@ -126,13 +126,13 @@ SiVaContainer::SiVaContainer(const string &path, ContainerOpenCB *cb, bool useHa
         if(d->mediaType = z.mimetype();
             d->mediaType != ASiContainer::MIMETYPE_ASIC_E && d->mediaType != ASiContainer::MIMETYPE_ASIC_S)
             throw UnknownFile {};
-        vector<string> list = z.list();
-        if(none_of(list.cbegin(), list.cend(), [](const string &file) {
+        auto list = z.list();
+        if(none_of(list, [](string_view file) {
                 return file.starts_with("META-INF/") && util::File::fileExtension(file, {"p7s"});
             }))
             throw UnknownFile {};
 
-        for(const string &file: list)
+        for(string_view file: list)
         {
             if(file == "mimetype" || file.starts_with("META-INF/"))
                 continue;
@@ -141,7 +141,7 @@ SiVaContainer::SiVaContainer(const string &path, ContainerOpenCB *cb, bool useHa
             {
                 if(d->dataFiles.size() >= ASiContainer::MAX_DATA_FILES)
                     THROW("Container exceeds maximum data file count of %zu", ASiContainer::MAX_DATA_FILES);
-                d->dataFiles.push_back(new DataFilePrivate(z, file, "application/octet-stream"));
+                d->dataFiles.push_back(new DataFilePrivate(z, string(file), "application/octet-stream"));
             }
         }
     }
