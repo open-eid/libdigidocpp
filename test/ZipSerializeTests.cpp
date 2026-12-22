@@ -5,6 +5,7 @@
 #include <boost/test/included/unit_test.hpp>
 
 #include "ZipFixture.h"
+#include "fuzz/ZipStreamOracle.h"
 
 #include <SiVaContainer_p.h>
 #include <util/ZipSerialize.h>
@@ -21,6 +22,71 @@ using namespace digidoc;
 using namespace std;
 
 using namespace digidoc::test;
+
+BOOST_AUTO_TEST_SUITE(ZipStreamOracleSuite)
+
+BOOST_AUTO_TEST_CASE(readsStoredDeflatedAndDescriptors)
+{
+    for(bool compressed: {false, true})
+        for(bool descriptor: {false, true})
+            for(bool wide: {false, true})
+                for(bool signature: {false, true})
+                {
+                    Fixture fixture{{"data.txt", "content", compressed, descriptor, wide, signature}};
+                    auto result = stream::entries(fixture.bytes);
+                    // Without a local ZIP64 marker a streaming reader expects 4-byte descriptor sizes
+                    if(descriptor && (!compressed || wide))
+                        BOOST_CHECK(result.status == stream::Status::Invalid);
+                    else
+                    {
+                        BOOST_REQUIRE(result.status == stream::Status::Complete);
+                        BOOST_REQUIRE_EQUAL(result.entries.size(), 1U);
+                        BOOST_CHECK_EQUAL(result.entries[0].name, "data.txt");
+                        BOOST_CHECK_EQUAL(result.entries[0].size, 7U);
+                    }
+                }
+}
+
+BOOST_AUTO_TEST_CASE(requiresLocalZip64MarkerForWideDescriptors)
+{
+    Fixture fixture{{"data.txt", "content", true, true, true}};
+    BOOST_REQUIRE(stream::entries(fixture.bytes).status == stream::Status::Invalid);
+    constexpr array<uint8_t, 20> zip64 {1, 0, 16};
+    fixture.bytes.insert(fixture.bytes.begin() + 38, zip64.begin(), zip64.end());
+    fixture.patch(18, 0xFFFFFFFF, 4);
+    fixture.patch(22, 0xFFFFFFFF, 4);
+    fixture.patch(28, zip64.size(), 2);
+    BOOST_CHECK(stream::entries(fixture.bytes).status == stream::Status::Complete);
+}
+
+BOOST_AUTO_TEST_CASE(distinguishesLimitsUnsupportedAndInvalid)
+{
+    for(bool compressed: {false, true})
+    {
+        Fixture fixture{{"one", "abc", compressed}, {"two", "def", compressed}};
+        BOOST_CHECK(stream::entries(fixture.bytes, 5).status == stream::Status::LimitExceeded);
+        fixture.patch(8, 99, 2);
+        BOOST_CHECK(stream::entries(fixture.bytes).status == stream::Status::Unsupported);
+    }
+    Fixture fixture{{"data", "content"}};
+    fixture.bytes[fixture.payload[0]] ^= 1;
+    BOOST_CHECK(stream::entries(fixture.bytes).status == stream::Status::Invalid);
+}
+
+BOOST_AUTO_TEST_CASE(distinguishesContentsWithTheSameCrc)
+{
+    constexpr string_view first = "plumless", second = "buckeroo";
+    BOOST_REQUIRE_EQUAL(crc32_z(0, reinterpret_cast<const Bytef*>(first.data()), first.size()),
+        crc32_z(0, reinterpret_cast<const Bytef*>(second.data()), second.size()));
+    Fixture a{{"data", string(first)}}, b{{"data", string(second)}};
+    const auto x = stream::entries(a.bytes), y = stream::entries(b.bytes);
+    BOOST_REQUIRE(x.status == stream::Status::Complete && y.status == stream::Status::Complete);
+    BOOST_REQUIRE_EQUAL(x.entries.size(), 1U);
+    BOOST_REQUIRE_EQUAL(y.entries.size(), 1U);
+    BOOST_CHECK(x.entries != y.entries);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_CASE(readsStoredDeflatedDescriptorsAndZip64)
 {

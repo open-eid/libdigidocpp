@@ -186,17 +186,7 @@ private:
     Exception exception;
 };
 
-void append16(vector<unsigned char> &data, uint16_t value)
-{
-    data.push_back(static_cast<unsigned char>(value));
-    data.push_back(static_cast<unsigned char>(value >> 8));
-}
-
-void append32(vector<unsigned char> &data, uint32_t value)
-{
-    append16(data, uint16_t(value));
-    append16(data, uint16_t(value >> 16));
-}
+using digidoc::test::put;
 
 class SyntheticZip
 {
@@ -222,17 +212,17 @@ public:
         {
             names.push_back(asic && i < 2 ? (i == 0 ? "mimetype" : "META-INF/manifest.xml") : "entry-" + to_string(i));
             offsets.push_back(uint32_t(data.size()));
-            append32(data, 0x04034b50);
-            append16(data, 20);
-            append16(data, 0);
-            append16(data, 0);
-            append16(data, 0);
-            append16(data, 0);
-            append32(data, crc(i));
-            append32(data, uint32_t(contents[i].size()));
-            append32(data, uint32_t(contents[i].size()));
-            append16(data, uint16_t(names.back().size()));
-            append16(data, 0);
+            put(data, 0x04034b50, 4);
+            put(data, 20, 2);
+            put(data, 0, 2);
+            put(data, 0, 2);
+            put(data, 0, 2);
+            put(data, 0, 2);
+            put(data, crc(i), 4);
+            put(data, uint32_t(contents[i].size()), 4);
+            put(data, uint32_t(contents[i].size()), 4);
+            put(data, uint16_t(names.back().size()), 2);
+            put(data, 0, 2);
             data.insert(data.end(), names.back().cbegin(), names.back().cend());
             data.insert(data.end(), contents[i].cbegin(), contents[i].cend());
         }
@@ -240,35 +230,35 @@ public:
         const uint32_t centralDirectoryOffset = uint32_t(data.size());
         for(size_t i = 0; i < count; ++i)
         {
-            append32(data, 0x02014b50);
-            append16(data, 20);
-            append16(data, 20);
-            append16(data, 0);
-            append16(data, 0);
-            append16(data, 0);
-            append16(data, 0);
-            append32(data, crc(i));
-            append32(data, asic ? uint32_t(contents[i].size()) : compressed);
-            append32(data, asic ? uint32_t(contents[i].size()) : uncompressed);
-            append16(data, uint16_t(names[i].size()));
-            append16(data, 0);
-            append16(data, 0);
-            append16(data, 0);
-            append16(data, 0);
-            append32(data, 0);
-            append32(data, offsets[i]);
+            put(data, 0x02014b50, 4);
+            put(data, 20, 2);
+            put(data, 20, 2);
+            put(data, 0, 2);
+            put(data, 0, 2);
+            put(data, 0, 2);
+            put(data, 0, 2);
+            put(data, crc(i), 4);
+            put(data, asic ? uint32_t(contents[i].size()) : compressed, 4);
+            put(data, asic ? uint32_t(contents[i].size()) : uncompressed, 4);
+            put(data, uint16_t(names[i].size()), 2);
+            put(data, 0, 2);
+            put(data, 0, 2);
+            put(data, 0, 2);
+            put(data, 0, 2);
+            put(data, 0, 4);
+            put(data, offsets[i], 4);
             data.insert(data.end(), names[i].cbegin(), names[i].cend());
         }
 
         const uint32_t centralDirectorySize = uint32_t(data.size()) - centralDirectoryOffset;
-        append32(data, 0x06054b50);
-        append16(data, 0);
-        append16(data, 0);
-        append16(data, uint16_t(count));
-        append16(data, uint16_t(count));
-        append32(data, centralDirectorySize);
-        append32(data, centralDirectoryOffset);
-        append16(data, 0);
+        put(data, 0x06054b50, 4);
+        put(data, 0, 2);
+        put(data, 0, 2);
+        put(data, uint16_t(count), 2);
+        put(data, uint16_t(count), 2);
+        put(data, centralDirectorySize, 4);
+        put(data, centralDirectoryOffset, 4);
+        put(data, 0, 2);
 
         ofstream file(path, ios::binary | ios::trunc);
         file.write(reinterpret_cast<const char*>(data.data()), streamsize(data.size()));
