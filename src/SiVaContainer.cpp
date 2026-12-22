@@ -127,10 +127,12 @@ SiVaContainer::SiVaContainer(const string &path, ContainerOpenCB *cb, bool useHa
     else if(File::fileExtension(path, {"asice", "sce", "asics", "scs"}))
     {
         z.emplace(path, false);
+        list = z->list();
+        if(list.front() != "mimetype")
+            throw UnknownFile {};
         if(d->mediaType = z->mimetype();
             d->mediaType != ASiContainer::MIMETYPE_ASIC_E && d->mediaType != ASiContainer::MIMETYPE_ASIC_S)
             throw UnknownFile {};
-        list = z->list();
         // ETSI EN 319 162-1 names CAdES signatures META-INF/*signature*.p7s; SiVa ignores other .p7s files
         if(none_of(list, isSiVaCAdESSignature))
             throw UnknownFile {};
@@ -373,8 +375,10 @@ unique_ptr<istream> SiVaContainer::parseDDoc(istream &ddoc, bool useHashCode)
                 THROW("Currently supports only content types EMBEDDED_BASE64 for DDOC format");
             if(contentType != "EMBEDDED_BASE64")
                 continue;
+            auto fileName = dataFile["Filename"];
+            ASiContainer::validateDataFileName(fileName);
             d->dataFiles.push_back(new DataFilePrivate(make_unique<stringstream>(from_base64<string>(dataFile)),
-                string(dataFile["Filename"]),
+                string(fileName),
                 string(dataFile["MimeType"]),
                 string(dataFile["Id"])));
             if(!useHashCode)

@@ -204,6 +204,18 @@ void ASiContainer::addDataFilePrivate(const ZipSerialize &z, string_view filenam
 }
 
 /**
+ * Reads an entry to the end without keeping its content. Data files and signatures
+ * are already read while loading; draining the remaining entries makes sure a data
+ * descriptor cannot hide local files past the real deflate end inside the declared
+ * compressed size, where only a streaming reader would see them.
+ */
+void ASiContainer::verifyEntry(const ZipSerialize &z, string_view file)
+{
+    auto read = z.read(file);
+    for(array<char, 10240> buf{}; read(buf.data(), buf.size()) != 0;);
+}
+
+/**
  * Removes document from container by document id. Documents can be
  * removed from container only after all signatures are removed.
  *

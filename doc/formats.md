@@ -190,9 +190,9 @@ In addition to the Associated Signature Extended form (ASiC-E), the \ref ASiC "E
 
 ASiC-S files use the `.asics` file extension or its short form `.scs`. A new
 ASiC-S container must use one of them. When opening, a file whose `mimetype`
-entry is present but not first is read as ASiC-S only with one of these
-extensions. A file without a `mimetype` entry is not opened; see "Mimetype
-compatibility" in the [implementation notes](implementation.md).
+entry is present but not first, or that has no `mimetype` entry, is read as
+ASiC-S only with one of these extensions; see "Mimetype compatibility" in the
+[implementation notes](implementation.md).
 
 An ASiC-S container is a ZIP file consisting of the following objects:
 - an optional file named "mimetype", containing only the following value: `application/vnd.etsi.asic-s+zip`

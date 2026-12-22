@@ -113,7 +113,10 @@ ASiC_E::ASiC_E(const string &path, bool create) try
 
         if(file == "mimetype" || file.starts_with("META-INF"))
         {
-            manifestFiles.erase(file);
+            const bool alreadyRead = manifestFiles.erase(file) != 0;
+            // Verify metadata that was neither parsed nor extracted above.
+            if(!alreadyRead && file != "mimetype" && file != "META-INF/manifest.xml")
+                verifyEntry(z, file);
             continue;
         }
         if(manifestFiles.erase(file) == 0)

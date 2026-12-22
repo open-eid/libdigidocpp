@@ -27,7 +27,9 @@ all entries, including metadata.
 
 In-memory reads of ZIP metadata entries, such as manifests and signature XML,
 have a 10 MiB limit per entry. Data-file extraction uses separate limits and
-can stream entries to temporary files.
+can stream entries to temporary files. Ignored metadata that is only streamed
+and discarded for integrity checks during opening is not subject to the 10 MiB
+limit; see [ZIP container reading](#zip-reading).
 
 ## Mimetype compatibility {#mimetype-compatibility}
 
@@ -56,11 +58,15 @@ the first ZIP entry must be `mimetype` and identify ASiC-S before the archive is
 handled as ASiC-S. Consequently, an extensionless ASiC-S file with a misplaced
 `mimetype` entry is rejected.
 
-A container without any `mimetype` entry does not open through
-`Container::openPtr`, although ASiC-S permits it. For `.asice`, `.sce`,
-`.asics` and `.scs` files, the check for CAdES signatures to send to SiVa
-reads `mimetype` first and fails; other files fall back to ASiC-E, which
-requires it.
+A container without any `mimetype` entry, which ASiC-S permits, opens through
+`Container::openPtr` only as a `.asics` or `.scs` file. Other files fall back
+to ASiC-E, which requires it. A container without a leading `mimetype` entry is
+never sent to SiVa, even when it holds a CAdES signature.
+
+The local ASiC-S reader rejects a container with a CAdES signature entry
+(`META-INF/*signature*.p7s`) instead of ignoring the signature. This applies to
+`.asics` and `.scs` files without a leading `mimetype` entry, and to ASiC-S
+files with other extensions, which are not sent to SiVa either.
 
 ## ZIP archive comment {#zip-archive-comment}
 
@@ -79,13 +85,20 @@ The archive time-stamp digest covers every signature reference, so a
 signature with an archive time-stamp fails validation when one of its
 references has a missing or empty `URI` attribute.
 
+Reference URIs are percent-decoded before matching. A URI that encodes a NUL
+character (`%00`) is rejected, in XAdES references and in ASiC-S archive
+manifest references, because the digest calculation would otherwise resolve it
+to the part of the name before the NUL.
+
 ## ASiC data-file coverage policy {#asic-data-file-coverage}
 
 Every signature must cover every data file in the container. This policy
-applies to locally validated ASiC signatures and to CAdES ASiC signatures
-validated through SiVa. Coverage is checked independently for each signature;
-the union of several signatures' scopes is insufficient. Incomplete coverage
-adds signature validation errors even if SiVa reports that signature as valid.
+applies to locally validated XAdES signatures and to CAdES ASiC signatures
+validated through SiVa, whose coverage comes from the reported signature
+scopes (see [ASiC routing and data-file exposure](#siva-asic-files)).
+Coverage is checked independently for each signature; the union of several
+signatures' references or scopes is insufficient. Incomplete coverage adds
+signature validation errors even if SiVa reports that signature as valid.
 
 For local XAdES signatures, validation reports
 `Manifest datafile not listed in signature references` for each container data
@@ -137,6 +150,20 @@ its own decompression and CRC state.
 When an entry is fully read, the reader verifies its actual uncompressed size,
 CRC and compressed-stream boundary against the central directory. Entries
 that are not fully read do not receive these content checks.
+
+Opening a local ASiC-E or ASiC-S container also reads entries that its format
+loader would otherwise ignore. Data files, manifests and signatures are read
+by their normal loaders; remaining metadata is streamed to the end and
+discarded using a 10 KiB buffer. A corrupt entry or a compressed stream ending
+before its declared boundary prevents opening the container, even when that
+entry is unused. This detects local file records hidden after the real end of
+a DEFLATE stream inside the declared compressed size. Valid unused metadata
+remains ignored by the format loader, but adds decompression work on opening.
+
+ASiC-S files named `.asics` or `.scs` still accept an absent `mimetype` entry
+or one that is not first in the ZIP index; see \ref mimetype-compatibility.
+A non-first `mimetype` entry is streamed for integrity checks even though its
+content is not used to select the container type.
 
 These are library acceptance rules. Archives tolerated by the previous
 minizip-based reader can now be rejected for inconsistent metadata or
@@ -200,7 +227,10 @@ What is sent depends on the format:
   the canonicalized element, so the data file content is not sent. If SiVa
   answers with `Bad digest for DataFile`, the library repeats the request with
   the original DDoc, including the data file content. DDoc files whose data
-  files are already in `HASHCODE` form are rejected.
+  files are already in `HASHCODE` form are rejected. Before any request, a
+  DDoc is also rejected if the `Filename` of an `EMBEDDED_BASE64` data file is
+  empty, `.` or `..`, or contains `/` or `\`. DigiDoc4j, which SiVa uses for
+  DDoc validation, likewise rejects path separators in these names.
 
 Applications control whether a container is sent to SiVa with the
 digidoc::ContainerOpenCB passed to digidoc::Container::openPtr.
@@ -212,11 +242,11 @@ services, can still occur.
 
 ### ASiC routing and data-file exposure {#siva-asic-files}
 
-ASiC containers are routed to SiVa when they contain an entry directly in
-`META-INF/` whose file name contains `signature` and has the `.p7s`
-extension, matching the CAdES signature-file naming convention. An unrelated
-`.p7s` entry alone, including one in a subdirectory of `META-INF/`, does not
-select SiVa validation.
+ASiC containers whose first entry is `mimetype` are routed to SiVa when they
+contain an entry directly in `META-INF/` whose file name contains `signature`
+and has the `.p7s` extension, matching the CAdES signature-file naming
+convention. An unrelated `.p7s` entry alone, including one in a subdirectory
+of `META-INF/`, does not select SiVa validation.
 
 The 1000-data-file limit is checked before contacting SiVa, independently of
 signature scopes. It counts root-level data entries, excluding `mimetype`,
@@ -227,7 +257,7 @@ been processed. Only root-level data files counted by that limit and named in
 at least one signature's `signatureScopes` are exposed through
 digidoc::Container::dataFiles, so a reported `mimetype` is not. Other
 entries are read and discarded to verify their CRC, size and compressed-stream
-boundary, as described in \ref zip-reading. A failure in
+boundary, as described in [ZIP container reading](#zip-reading). A failure in
 these checks prevents opening the container, including when the affected entry
 would not have been exposed. These content checks run after the SiVa request.
 

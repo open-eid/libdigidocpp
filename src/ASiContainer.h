@@ -40,6 +40,7 @@ namespace digidoc
           void removeSignature(unsigned int id) override;
           void save(const std::string &path) override;
           std::vector<Signature*> signatures() const override;
+          static void validateDataFileName(std::string_view fileName);
 
       protected:
           std::string path() const override;
@@ -55,7 +56,7 @@ namespace digidoc
           virtual void save(const ZipSerialize &s) = 0;
           void deleteSignature(Signature* s);
           static void validateDataFilePath(std::string_view fileName);
-          static void validateDataFileName(std::string_view fileName);
+          static void verifyEntry(const ZipSerialize &z, std::string_view file);
 
           ZipSerialize::Properties& zproperty(std::string_view file);
 
