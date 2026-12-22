@@ -388,7 +388,15 @@ The validation status priorities have to be applied in two cases:
 
 Error codes:
 - **10** CertificateIssuerMissing (signer's certificate is unknown)
-- **6** CertificateUnknown (OCSP responder certificate is unknown)
+- **6** CertificateUnknown (OCSP responder certificate is unknown). For SiVa
+  signatures this also covers indications other than `TOTAL-PASSED` and
+  `TOTAL-FAILED`, such as `INDETERMINATE`, unless local ASiC scope checks fail.
+
+digidoc::Signature::Validator retries validation with `POLv1` only when it
+finds `CertificateIssuerMissing`, which can indicate a qualification issue.
+The validator keeps the qualification diagnostic and reports warnings only
+from the first validation pass. An indeterminate SiVa result alone does not
+trigger a retry.
 
 Validation process determines that one or more of the certificates included in the document are unknown or not trusted, i.e. the certificates have been issued by an unknown Certificate Authority (the CA has not been added to trusted list). Notes:
 - The file and signature(s) are not legally valid.

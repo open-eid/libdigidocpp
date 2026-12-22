@@ -218,6 +218,9 @@ HTTPS trust configuration. HTTPS connections always verify the server
 certificate chain and host name. See “HTTPS trust” in the
 [configuration guide](configuration.md) for platform requirements.
 The whole request is built in memory, so its size grows with the document.
+Connecting, including the TLS handshake, times out after 120 seconds. Sending
+the request and receiving the response, which includes SiVa's validation time,
+must then finish within another 120 seconds; otherwise opening fails.
 
 What is sent depends on the format:
 - PDF files and ASiC containers with CAdES signatures are sent in full,
@@ -299,6 +302,39 @@ because it describes the container format, not the signature. Each call to
 digidoc::Signature::validate applies the current warning ignore list
 (digidoc::Exception::addWarningIgnore) to the stored report warnings.
 Container-level warnings in the report are not returned.
+
+The library checks the structure of the SiVa response before using it. The
+response must be a JSON object. If it contains `requestErrors`, opening fails
+with their messages. Otherwise `validationReport.validationConclusion` must be
+an object, and `signatures`, when present, a list of objects. Each signature
+needs string `id` and `indication` values. The other fields the library reads
+are optional, but when present they must have the expected type, and the
+entries of `certificates`, `signerRole`, `archiveTimeStamps`, `errors` and
+`warnings` must be objects with their text field. Certificate `content` must be
+non-empty Base64. For `SIGNING`, `REVOCATION` and `SIGNATURE_TIMESTAMP`
+certificates, and for the first `ARCHIVE_TIMESTAMP` certificate when the
+signature has no archive time-stamp tokens, it must also decode to a DER
+X.509 certificate. Each archive time-stamp `content` must contain one token
+with a readable date and time. The library rejects trailing bytes after a
+parsed certificate or token. SiVa still decides whether the token is trusted.
+`timeAssertionMessageImprint` must be valid Base64. A response that breaks
+these rules prevents opening the container with
+an error starting `Malformed SiVa response`, even when only one optional
+certificate or archive time-stamp of one signature is malformed. Missing or
+malformed signature scopes are handled as described in
+[ASiC routing and data-file exposure](#siva-asic-files).
+
+digidoc::Signature::validate also uses the `indication` reported for the
+signature. `TOTAL-PASSED` adds nothing. `TOTAL-FAILED` adds a
+`Signature indication TOTAL-FAILED` cause when neither SiVa nor the library's
+ASiC scope checks reported an error for that signature, so the signature is
+invalid even then. Any other indication, including `INDETERMINATE`, adds a
+cause with digidoc::Exception::CertificateUnknown, which
+digidoc::Signature::Validator reports as unknown even when SiVa also reported
+errors or the library does not recognize the signature method. If the
+library's own ASiC checks of the signature scopes failed, that cause has no
+code and the signature stays invalid, because those failures do not depend on
+certificate or trust-list information.
 
 ## Dependencies {#Dependencies}
 

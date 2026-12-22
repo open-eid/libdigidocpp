@@ -266,11 +266,12 @@ struct ProxyFixture
     }
 };
 
-Connect::Result rawHttpResponse(string_view response, chrono::milliseconds delay = {}, string_view method = "GET")
+Connect::Result rawHttpResponse(string_view response, chrono::milliseconds delay = {}, string_view method = "GET",
+    string_view body = {})
 {
     test::Listener listener;
     BOOST_REQUIRE_EQUAL(BIO_socket_nbio(int(BIO_get_fd(listener.bio.get(), nullptr)), 1), 1);
-    jthread server([&listener, response, delay](const stop_token &stop) {
+    jthread server([&listener, response, delay, body](const stop_token &stop) {
         test::ThreadCleanup cleanup;
         const auto deadline = chrono::steady_clock::now() + 5s;
         while(BIO_do_accept(listener.bio.get()) != 1)
@@ -282,18 +283,23 @@ Connect::Result rawHttpResponse(string_view response, chrono::milliseconds delay
         auto client = make_unique_ptr<BIO_free_all>(BIO_pop(listener.bio.get()));
         string request;
         array<char, 1024> buf{};
-        while(request.find("\r\n\r\n") == string::npos)
+        size_t end = string::npos;
+        while(end == string::npos || request.size() < end + body.size())
         {
             int rc = BIO_read(client.get(), buf.data(), int(buf.size()));
             if(rc <= 0)
                 return;
             request.append(buf.data(), size_t(rc));
+            if(end == string::npos && (end = request.find("\r\n\r\n")) != string::npos)
+                end += 4;
         }
+        if(string_view(request).substr(end) != body)
+            return;
         this_thread::sleep_for(delay);
         BIO_write(client.get(), response.data(), int(response.size()));
         (void)BIO_flush(client.get());
     });
-    return Connect(listener.url(), method, 5).exec();
+    return Connect(listener.url(), method, 5).exec({}, reinterpret_cast<const unsigned char*>(body.data()), body.size());
 }
 
 bool isNetworkError(const Exception &e, string_view text)
@@ -443,6 +449,12 @@ BOOST_AUTO_TEST_CASE(waitsForSlowResponseWithoutSpinning)
     const auto used = processCpuTime() - cpu;
     BOOST_CHECK_EQUAL(r.content, "body");
     BOOST_CHECK_LT(used.count(), delay.count() / 2);
+}
+
+BOOST_AUTO_TEST_CASE(sendsLargeRequestBody)
+{
+    const string body(32 * 1024 * 1024, 'A');
+    BOOST_CHECK_EQUAL(rawHttpResponse("HTTP/1.1 200 OK\r\n\r\nbody", {}, "POST", body).content, "body");
 }
 
 BOOST_AUTO_TEST_CASE(malformedContentEncoding)

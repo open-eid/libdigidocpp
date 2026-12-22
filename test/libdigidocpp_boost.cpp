@@ -4,6 +4,7 @@
 #define BOOST_TEST_MODULE "C++ Unit Tests for libdigidocpp"
 #include "test.h"
 #include "Responder.h"
+#include "ThrowingSignature.h"
 #include "ZipFixture.h"
 
 #include <boost/mpl/list.hpp>
@@ -11,7 +12,6 @@
 #include <DataFile.h>
 #include <DataFile_p.h>
 #include <Signature.h>
-#include <SiVaContainer_p.h>
 #include <XmlConf.h>
 #include <XMLDocument.h>
 #include <crypto/Digest.h>
@@ -99,93 +99,8 @@ const string ASiCS::EXT = "asics";
 
 BOOST_GLOBAL_FIXTURE(TestFixture);
 
-BOOST_AUTO_TEST_SUITE(SiVaScopeSuite)
-BOOST_AUTO_TEST_CASE(requiresNonEmptyNamedScopes)
-{
-    using nlohmann::json;
-    const json signature = {{"signatureScopes", {{{"name", "document.txt"}}}}};
-    BOOST_CHECK_EQUAL(requireSiVaSignatureScopes(signature).size(), 1U);
-    BOOST_CHECK_THROW(requireSiVaSignatureScopes(json::object()), Exception);
-}
-
-BOOST_AUTO_TEST_CASE(ignoresScopesInsideSignedArchive)
-{
-    using nlohmann::json;
-    // SiVa report of an ASiC-S container whose data file package.zip contains inner.txt
-    const json signature = {{"signatureScopes", {
-        {{"name", "package.zip"}, {"scope", "FULL"}, {"content", "ASiCS archive"}},
-        {{"name", "inner.txt"}, {"scope", "ARCHIVED"}, {"content", "ASiCS archive content"}}}}};
-    const auto covered = requireSiVaSignatureScopes(signature);
-    BOOST_REQUIRE_EQUAL(covered.size(), 1U);
-    BOOST_CHECK_EQUAL(*covered.cbegin(), "package.zip");
-
-    // An outer file with the name of an archived file is not covered
-    const auto uncovered = uncoveredSiVaDataFiles({"package.zip", "inner.txt"}, covered);
-    BOOST_REQUIRE_EQUAL(uncovered.size(), 1U);
-    BOOST_CHECK_EQUAL(uncovered.front(), "inner.txt");
-}
-
-BOOST_AUTO_TEST_CASE(rejectsMissingOrMalformedScopeNames)
-{
-    using nlohmann::json;
-    for(const json &scopes: {json(), json::array(), json("document.txt"),
-            json::array({json::object()}), json::array({{{"name", ""}}}),
-            json::array({{{"name", nullptr}}}), json::array({{{"name", 42}}})})
-    {
-        const json signature = {{"signatureScopes", scopes}};
-        BOOST_CHECK_THROW(requireSiVaSignatureScopes(signature), Exception);
-    }
-}
-
-BOOST_AUTO_TEST_CASE(reportsDataFilesNotCoveredBySignature)
-{
-    const vector<string_view> files{"mimetype", "META-INF/manifest.xml", "META-INF/signature.p7s",
-        "META-INF/", "signed.txt", "unsigned.txt", "folder/", "folder/nested.txt"};
-    const auto uncovered = uncoveredSiVaDataFiles(files, {"signed.txt", "META-INF/ASiCManifest.xml"});
-    constexpr array<string_view, 2> expected{"unsigned.txt", "folder/nested.txt"};
-    BOOST_CHECK_EQUAL_COLLECTIONS(uncovered.cbegin(), uncovered.cend(), expected.cbegin(), expected.cend());
-    BOOST_CHECK(uncoveredSiVaDataFiles(files, {"signed.txt", "unsigned.txt", "folder/nested.txt"}).empty());
-}
-
-BOOST_AUTO_TEST_CASE(classifiesSiVaContainerEntries)
-{
-    for(string_view file: {"META-INF/signature.p7s", "META-INF/signatures0.p7s", "META-INF/mysignature.p7s"})
-        BOOST_CHECK_MESSAGE(isSiVaCAdESSignature(file), file);
-    for(string_view file: {"META-INF/file.p7s", "META-INF/attachments/file.p7s", "META-INF/signature-info/file.p7s",
-            "META-INF/signatures/signature.p7s", "signature.p7s", "META-INF/signature.xml", "META-INF\\signature.p7s"})
-        BOOST_CHECK_MESSAGE(!isSiVaCAdESSignature(file), file);
-    BOOST_CHECK(isSiVaRootDataFile("test.txt"));
-    for(string_view file: {"mimetype", "META-INF/manifest.xml", "folder/", "folder/nested.txt", "/test.txt",
-            "\\test.txt", "./test.txt"})
-        BOOST_CHECK_MESSAGE(!isSiVaRootDataFile(file), file);
-    BOOST_CHECK(isSiVaDataFile("folder/nested.txt"));
-    BOOST_CHECK(!isSiVaDataFile("mimetype"));
-}
-BOOST_AUTO_TEST_SUITE_END()
-
 namespace
 {
-class ThrowingSignature final: public Signature
-{
-public:
-    explicit ThrowingSignature(Exception exception)
-        : exception(std::move(exception))
-    {}
-
-    string id() const override { return {}; }
-    string claimedSigningTime() const override { return {}; }
-    string trustedSigningTime() const override { return {}; }
-    X509Cert signingCertificate() const override { return X509Cert(); }
-    string signatureMethod() const override { return {}; }
-    void validate() const override { throw exception; }
-    vector<unsigned char> dataToSign() const override { return {}; }
-    void setSignatureValue(const vector<unsigned char> &) override {}
-    string profile() const override { return {}; }
-
-private:
-    Exception exception;
-};
-
 using digidoc::test::put;
 
 class SyntheticZip
@@ -313,6 +228,8 @@ void appendToTimeStampToken(string_view name, string &data)
 }
 
 BOOST_AUTO_TEST_SUITE(SignatureValidatorSuite)
+using digidoc::test::ThrowingSignature;
+
 BOOST_AUTO_TEST_CASE(causeLessExceptionIsInvalid)
 {
     ThrowingSignature signature(Exception(EXCEPTION_PARAMS("Validation failed without causes")));

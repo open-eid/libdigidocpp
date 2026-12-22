@@ -14,9 +14,7 @@
 #include "DataFile_p.h"
 #include "XMLDocument.h"
 #include "crypto/Connect.h"
-#include "crypto/TS.h"
 #include "util/algorithm.h"
-#include "util/DateTime.h"
 #include "util/File.h"
 
 #include "json.hpp"
@@ -50,6 +48,10 @@ struct SiVaContainer::Private
     vector<Signature*> signatures;
 };
 
+SignatureSiVa::SignatureSiVa(SiVaSignatureInfo &&_info)
+    : info(std::move(_info))
+{}
+
 vector<unsigned char> SignatureSiVa::dataToSign() const
 {
     THROW("Not implemented.");
@@ -67,41 +69,7 @@ void SignatureSiVa::validate() const
 
 void SignatureSiVa::validate(const string &policy) const
 {
-    constexpr array QES { "QESIG", "QES", "QESEAL",
-        "ADESEAL_QC", "ADESEAL" }; // Special treamtent for E-Seals
-    Exception e(EXCEPTION_PARAMS("Signature validation"));
-    try {
-        for(const Exception &exception: _exceptions)
-            e.addCause(exception);
-        for(const Exception &warning: _warnings)
-        {
-            if(!Exception::hasWarningIgnore(warning.code()))
-                e.addCause(warning);
-        }
-        if(!Exception::hasWarningIgnore(Exception::SignatureDigestWeak) &&
-            Digest::isWeakDigest(_signatureMethod))
-        {
-            Exception ex(EXCEPTION_PARAMS("Signature digest weak"));
-            ex.setCode(Exception::SignatureDigestWeak);
-            e.addCause(ex);
-        }
-        if(_indication == "TOTAL-PASSED")
-        {
-            // DDoc returns _signatureLevel empty
-            if(policy == POLv2 && !_signatureLevel.empty() && !contains(QES, _signatureLevel))
-            {
-                Exception ex(EXCEPTION_PARAMS("Signing certificate does not meet Qualification requirements"));
-                ex.setCode(Exception::CertificateIssuerMissing);
-                e.addCause(ex);
-            }
-        }
-    } catch(const Exception &ex) {
-        e.addCause(ex);
-    } catch(...) {
-        EXCEPTION_ADD(e, "Failed to validate signature");
-    }
-    if(!e.causes().empty())
-        throw e;
+    validateSiVaSignature(info, _exceptions, _containerErrors, _warnings, policy);
 }
 
 
@@ -181,7 +149,7 @@ void SiVaContainer::validate(istream &document, string_view fileName, ContainerO
         {"document", std::move(b64)},
         {"signaturePolicy", "POLv4"}
     }).dump();
-    Connect::Result r = Connect(CONF(verifyServiceUri), "POST", 0, CONF(verifyServiceCerts)).exec({
+    Connect::Result r = Connect(CONF(verifyServiceUri), "POST", 120, CONF(verifyServiceCerts)).exec({
         {"Content-Type", "application/json;charset=UTF-8"}
     }, (const unsigned char*)req.c_str(), req.size());
     req.clear();
@@ -189,77 +157,29 @@ void SiVaContainer::validate(istream &document, string_view fileName, ContainerO
     if(!r && !r.isStatusCode("400"))
         THROW("Failed to send request to SiVa");
 
-    json result = json::parse(r.content, nullptr, false);
-    if(result.is_discarded())
-        THROW("Failed to parse to SiVa response");
-
-    if(result.contains("requestErrors"))
+    auto report = parseSiVaReport(r.content);
+    if(report.requestErrors)
     {
         Exception e(EXCEPTION_PARAMS("Signature validation"));
-        for(const json &error: result["requestErrors"])
-            EXCEPTION_ADD(e, "%s", error.value<string>("message", {}).data());
+        for(const string &error: *report.requestErrors)
+            EXCEPTION_ADD(e, "%s", error.c_str());
         throw e;
     }
 
-    const auto &reportSignatures = result["validationReport"]["validationConclusion"]["signatures"];
-    if(zip && (!reportSignatures.is_array() || reportSignatures.empty()))
+    if(zip && report.signatures.empty())
         THROW("SiVa did not report signatures for the ASiC container");
     set<string, less<>> signedFiles;
-    for(const json &signature: reportSignatures)
+    for(SiVaSignatureReport &signature: report.signatures)
     {
-        auto s = unique_ptr<SignatureSiVa>(new SignatureSiVa);
-        s->_id = signature["id"];
-        s->_signingTime = signature["claimedSigningTime"];
-        s->_profile = signature["signatureFormat"];
-        s->_indication = signature["indication"];
-        s->_subIndication = signature.value<string>("subIndication", {});
-        s->_signedBy = signature["signedBy"];
-        s->_signatureMethod = signature.value<string>("signatureMethod", {});
-        s->_signatureLevel = signature.value<string>("signatureLevel", {});
-        if(auto info = signature.value<json>("info", {}); !info.is_null())
+        auto s = unique_ptr<SignatureSiVa>(new SignatureSiVa(std::move(signature.info)));
+        for(const string &message: signature.errors)
         {
-            s->_bestTime = info.value<string>("bestSignatureTime", {});
-            s->_tsTime = info.value<string>("timestampCreationTime", {});
-            s->_ocspTime = info.value<string>("ocspResponseCreationTime", {});
-            if(info.contains("timeAssertionMessageImprint"))
-                s->_messageImprint = from_base64(info["timeAssertionMessageImprint"].get<string_view>());
-            for(const json &signerRole: info.value<json>("signerRole", {}))
-                s->_signerRoles.push_back(signerRole["claimedRole"]);
-            if(json signatureProductionPlace = info.value<json>("signatureProductionPlace", {}); !signatureProductionPlace.is_null())
-            {
-                s->_city = signatureProductionPlace.value<string>("city", {});
-                s->_stateOrProvince = signatureProductionPlace.value<string>("stateOrProvince", {});
-                s->_postalCode = signatureProductionPlace.value<string>("postalCode", {});
-                s->_country = signatureProductionPlace.value<string>("countryName", {});
-            }
-            for(const json &tsa: info.value<json>("archiveTimeStamps", {}))
-            {
-                TS ts(from_base64(tsa.value<string_view>("content", {})));
-                s->_archiveTimeStamps.push_back({ts.cert(), util::date::to_string(ts.time())});
-            }
-        }
-        for(const json &certificate: signature.value<json>("certificates", {}))
-        {
-            auto der = from_base64(certificate.value<string_view>("content", {}));
-            if(certificate["type"] == "SIGNING")
-                s->_signingCertificate = X509Cert(der, X509Cert::Der);
-            if(certificate["type"] == "REVOCATION")
-                s->_ocspCertificate = X509Cert(der, X509Cert::Der);
-            if(certificate["type"] == "SIGNATURE_TIMESTAMP")
-                s->_tsCertificate = X509Cert(der, X509Cert::Der);
-            if(certificate["type"] == "ARCHIVE_TIMESTAMP" && s->_archiveTimeStamps.empty())
-                s->_archiveTimeStamps.push_back({X509Cert(der, X509Cert::Der), {}});
-        }
-        for(const json &error: signature.value<json>("errors", {}))
-        {
-            string message = error["content"];
             if(message.find("Bad digest for DataFile", 0) != string::npos && useHashCode)
                 throw RetryWithoutHashCode {};
             s->_exceptions.emplace_back(EXCEPTION_PARAMS("%s", message.c_str()));
         }
-        for(const json &warning: signature.value<json>("warnings", {}))
+        for(const string &message: signature.warnings)
         {
-            string message = warning["content"];
             if(message == "Old and unsupported format: SK-XML version: 1.0")
                 continue;
             auto code = Exception::GeneralWarning;
@@ -270,26 +190,22 @@ void SiVaContainer::validate(istream &document, string_view fileName, ContainerO
                 code = Exception::DataFileNameSpaceWarning;
             s->_warnings.emplace_back(EXCEPTION_PARAMS("%s", message.c_str())).setCode(code);
         }
-        if(zip)
+        if(zip && !signature.signatureScopesError.empty())
+            s->_containerErrors.emplace_back(EXCEPTION_PARAMS("%s", signature.signatureScopesError.c_str()));
+        else if(zip)
         {
-            try
+            set<string, less<>> covered;
+            // Omits ARCHIVED scopes: they name files inside a signed ZIP data file, not container entries
+            for(const string &name: signature.signatureScopes)
             {
-                // Omits ARCHIVED scopes: they name files inside a signed ZIP data file, not container entries
-                const auto covered = requireSiVaSignatureScopes(signature);
-                for(const string &name: covered)
-                {
-                    if(find(list.cbegin(), list.cend(), name) == list.cend())
-                        s->_exceptions.emplace_back(EXCEPTION_PARAMS("Signed data file '%s' is not listed in container", name.c_str()));
-                    signedFiles.insert(name);
-                }
-                // Like local ASiC validation, every signature must cover every data file
-                for(string_view file: uncoveredSiVaDataFiles(list, covered))
-                    s->_exceptions.emplace_back(EXCEPTION_PARAMS("Data file '%.*s' is not covered by the signature", STR_VIEW_FMT(file)));
+                if(find(list.cbegin(), list.cend(), name) == list.cend())
+                    s->_containerErrors.emplace_back(EXCEPTION_PARAMS("Signed data file '%s' is not listed in container", name.c_str()));
+                covered.insert(name);
+                signedFiles.insert(name);
             }
-            catch(const Exception &e)
-            {
-                s->_exceptions.push_back(e);
-            }
+            // Like local ASiC validation, every signature must cover every data file
+            for(string_view file: uncoveredSiVaDataFiles(list, covered))
+                s->_containerErrors.emplace_back(EXCEPTION_PARAMS("Data file '%.*s' is not covered by the signature", STR_VIEW_FMT(file)));
         }
         d->signatures.push_back(s.release());
     }

@@ -15,6 +15,7 @@
 
 #include <array>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <ctime>
 
@@ -266,11 +267,18 @@ Connect::Result Connect::exec(initializer_list<pair<string_view,string_view>> he
     for(const auto &[key, value]: headers)
         addHeader(key, value);
 
+    const time_t deadline = time(nullptr) + timeout;
     if(size != 0)
     {
         addHeader("Content-Length", to_string(size));
         BIO_printf(d.get(), "\r\n");
-        BIO_write(d.get(), data, int(size));
+        for(size_t sent = 0; sent < size;)
+        {
+            if(int rc = BIO_write(d.get(), data + sent, int(min<size_t>(size - sent, INT_MAX))); rc > 0)
+                sent += size_t(rc);
+            else if(!BIO_should_retry(d.get()) || (timeout > 0 && BIO_wait(d.get(), deadline, 100) != 1))
+                THROW_NETWORKEXCEPTION("Failed to send request to '%s'", baseurl.c_str())
+        }
     }
     else
         BIO_printf(d.get(), "\r\n");
@@ -279,7 +287,6 @@ Connect::Result Connect::exec(initializer_list<pair<string_view,string_view>> he
     size_t pos = 0;
     Result r;
     r.content.resize(1024);
-    const time_t deadline = time(nullptr) + timeout;
     do {
         if(rc > 0) {
             pos += size_t(rc);

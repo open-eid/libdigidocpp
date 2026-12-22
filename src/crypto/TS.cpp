@@ -211,9 +211,9 @@ string TS::serial() const
 tm TS::time() const
 {
     tm tm {};
-    if(auto info = tstInfo())
-        ASN1_TIME_to_tm(TS_TST_INFO_get_time(info.get()), &tm);
-    return tm;
+    if(auto info = tstInfo(); info && ASN1_TIME_to_tm(TS_TST_INFO_get_time(info.get()), &tm) == 1)
+        return tm;
+    return {};
 }
 
 void TS::verify(const vector<unsigned char> &digest)
