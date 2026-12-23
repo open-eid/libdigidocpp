@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
 #define BOOST_TEST_MODULE "ZIP reader consistency"
-#include <boost/test/included/unit_test.hpp>
-
+#include "test.h"
 #include "ZipFixture.h"
 #include "fuzz/ZipStreamOracle.h"
 
+#include <Container.h>
 #include <SiVaContainer_p.h>
 #include <util/ZipSerialize.h>
 #include <util/File.h>
@@ -14,9 +14,17 @@
 
 #include <array>
 #include <cerrno>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
+#include <type_traits>
+#include <utility>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 using namespace digidoc;
 using namespace std;
@@ -88,6 +96,166 @@ BOOST_AUTO_TEST_CASE(distinguishesContentsWithTheSameCrc)
 
 BOOST_AUTO_TEST_SUITE_END()
 
+static_assert(is_invocable_v<ZipSerialize::Write, vector<uint8_t>>);
+static_assert(!is_invocable_v<ZipSerialize::Write, vector<uint32_t>>);
+static_assert(!is_convertible_v<ZipSerialize::Read, vector<uint32_t>>);
+
+BOOST_AUTO_TEST_CASE(byteBuffer)
+{
+    Fixture fixture{{"data", ""}};
+    const auto path = fixture.save();
+    const vector<std::byte> expected{std::byte{0}, std::byte{0xff}};
+    auto writer = ZipSerialize::create(path);
+    writer.addFile("data", {})(expected);
+    writer.finish();
+    const vector<std::byte> data = ZipSerialize::open(path).read("data");
+    BOOST_CHECK(data == expected);
+}
+
+BOOST_AUTO_TEST_CASE(roundTripsWrittenStoredAndDeflatedEntries)
+{
+    for(bool compressed: {false, true})
+    {
+        Fixture fixture{{"data", ""}};
+        const auto path = fixture.save();
+        {
+            auto writer = ZipSerialize::create(path);
+            const ZipSerialize::Properties properties{"comment", time_t(946782246), 0};
+            writer.addFile("data", properties, compressed)(string_view("content"));
+            writer.addFile("empty", properties, compressed)(string_view());
+            writer.finish();
+        }
+        auto reader = ZipSerialize::open(path);
+        BOOST_CHECK_EQUAL(reader.read("data")(), "content");
+        BOOST_CHECK_EQUAL(reader.read("empty")(), "");
+        BOOST_CHECK_EQUAL(reader.properties("data").comment, "comment");
+        BOOST_CHECK_EQUAL(reader.properties("data").time, time_t(946782246));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(writesExpectedRecordBytes)
+{
+    // Shared encode/decode mistakes survive a round trip, so compare with the independently built fixture.
+    const string content(1000, 'x');
+    const string_view comment = "comment";
+    Fixture expected{{"stored.txt", "content"}, {"deflated.txt", content, true}};
+    for(size_t i = 0; i < 2; ++i)
+    {
+        expected.patch(expected.local[i] + 6, 1 << 11, 2);
+        expected.patch(expected.local[i] + 10, (3 << 11) | (4 << 5) | 3, 2);
+        expected.patch(expected.local[i] + 12, (20 << 9) | (1 << 5) | 2, 2);
+        expected.patch(expected.central[i] + 8, 1 << 11, 2);
+        expected.patch(expected.central[i] + 12, (3 << 11) | (4 << 5) | 3, 2);
+        expected.patch(expected.central[i] + 14, (20 << 9) | (1 << 5) | 2, 2);
+    }
+    expected.bytes.insert(expected.bytes.begin() + ptrdiff_t(expected.central[1]), comment.begin(), comment.end());
+    expected.central[1] += comment.size();
+    expected.end += comment.size();
+    expected.patch(expected.central[0] + 32, comment.size(), 2);
+    expected.patch(expected.end + 12, expected.end - expected.central[0], 4);
+    const string appComment = appInfo();
+    expected.patch(expected.end + 20, appComment.size(), 2);
+    expected.bytes.insert(expected.bytes.end(), appComment.begin(), appComment.end());
+
+    Fixture output{{"data", ""}};
+    const auto path = output.save();
+    {
+        auto writer = ZipSerialize::create(path);
+        writer.addFile("stored.txt", {string(comment), time_t(946782246), 0}, false)(string_view("content"));
+        writer.addFile("deflated.txt", {{}, time_t(946782246), 0})(content);
+        writer.finish();
+    }
+    ifstream file(output.path, ios::binary);
+    const vector<uint8_t> written{istreambuf_iterator<char>(file), istreambuf_iterator<char>()};
+    BOOST_CHECK_EQUAL_COLLECTIONS(written.begin(), written.end(), expected.bytes.begin(), expected.bytes.end());
+}
+
+BOOST_AUTO_TEST_CASE(interruptedWriteDoesNotLeaveReadableArchive)
+{
+    for(bool insideEntry: {false, true})
+    {
+        Fixture fixture{{"data", ""}};
+        const auto path = fixture.save();
+        BOOST_CHECK_THROW([&] {
+            auto writer = ZipSerialize::create(path);
+            writer.addFile("complete", {})(string_view("content"));
+            if(!insideEntry)
+                throw runtime_error("interrupted");
+            auto entry = writer.addFile("partial", {});
+            entry(string_view("first half"));
+            throw runtime_error("interrupted");
+        }(), runtime_error);
+        BOOST_CHECK_THROW(ZipSerialize::open(path), Exception);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(clampsTimesOutsideZipDateRange)
+{
+    constexpr int64_t first = 315532800, last = 4354819198; // 1980-01-01 00:00:00 and 2107-12-31 23:59:58 UTC
+    for(const auto &[time, expected]: {pair{int64_t(0), first}, pair{first, first}, pair{last, last}, pair{last + 2, last}, pair{int64_t(5680281600), last}})
+    {
+        if(!in_range<time_t>(time))
+            continue;
+        Fixture fixture{{"data", ""}};
+        const auto path = fixture.save();
+        auto writer = ZipSerialize::create(path);
+        writer.addFile("data", {{}, time_t(time), 0});
+        writer.finish();
+        BOOST_CHECK_EQUAL(int64_t(ZipSerialize::open(path).properties("data").time), expected);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(entryWithInvalidTimeIsNotIndexed)
+{
+    if constexpr(sizeof(time_t) < sizeof(int64_t))
+        return; // Every 32-bit time is convertible.
+    Fixture fixture{{"data", ""}};
+    const auto path = fixture.save();
+    auto writer = ZipSerialize::create(path);
+    writer.addFile("data", {})(string_view("content"));
+    BOOST_CHECK_THROW(writer.addFile("invalid", {{}, numeric_limits<time_t>::max(), 0}), Exception);
+    writer.finish();
+    const auto entries = readEntries(path);
+    BOOST_REQUIRE_EQUAL(entries.size(), 1U);
+    BOOST_CHECK_EQUAL(entries[0].first, "data");
+}
+
+BOOST_AUTO_TEST_CASE(rejectsWritingEntryOver4GiB)
+{
+    for(bool compressed: {false, true})
+        for(string_view written: {string_view(), string_view("content")})
+        {
+            Fixture fixture{{"data", ""}};
+            auto writer = ZipSerialize::create(fixture.save());
+            {
+                auto entry = writer.addFile("data", {}, compressed);
+                entry(written);
+                // The size is rejected before the buffer is read.
+                BOOST_CHECK_EXCEPTION(entry("", numeric_limits<uint32_t>::max() - written.size()), Exception, [](const Exception &e) {
+                    return e.msg().find("entry 'data' exceeds 4 GiB") != string::npos;
+                });
+            }
+            BOOST_CHECK_THROW(writer.finish(), Exception);
+        }
+}
+
+#ifndef _WIN32
+BOOST_AUTO_TEST_CASE(createdFileRespectsUmask)
+{
+    using filesystem::perms;
+    Fixture fixture{{"data", ""}};
+    const auto path = util::File::decodeName(fixture.path);
+    filesystem::remove(fixture.path); // tempFileName() creates the file
+    const auto previous = umask(002);
+    ZipSerialize::create(path).finish();
+    umask(previous);
+    BOOST_CHECK(filesystem::status(fixture.path).permissions() == perms(0664));
+
+    filesystem::permissions(fixture.path, perms::owner_write);
+    BOOST_CHECK_NO_THROW(ZipSerialize::create(path).finish());
+}
+#endif
+
 BOOST_AUTO_TEST_CASE(readsStoredDeflatedDescriptorsAndZip64)
 {
     for(bool compressed: {false, true})
@@ -99,12 +267,12 @@ BOOST_AUTO_TEST_CASE(readsStoredDeflatedDescriptorsAndZip64)
                     Fixture fixture{{"data.txt", content, compressed, descriptor, wide, signature}, {"empty.txt", "", compressed}};
                     if(!compressed && descriptor)
                     {
-                        BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception, [](const Exception &e) {
+                        BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception, [](const Exception &e) {
                             return e.msg().contains("Stored ZIP entry with a data descriptor");
                         });
                         continue;
                     }
-                    ZipSerialize reader(fixture.save(), false);
+                    auto reader = ZipSerialize::open(fixture.save());
                     BOOST_CHECK_EQUAL(reader.read("data.txt").operator()<string>(content.size()), content);
                     BOOST_CHECK_EQUAL(reader.read("empty.txt")(), "");
                     auto stream = reader.read("data.txt");
@@ -124,7 +292,7 @@ BOOST_AUTO_TEST_CASE(readsCentralDirectoryMetadata)
     fixture.end += comment.size();
     fixture.patch(fixture.central[0] + 32, comment.size(), 2);
     fixture.patch(fixture.end + 12, fixture.end - fixture.central[0], 4);
-    ZipSerialize reader(fixture.save(), false);
+    auto reader = ZipSerialize::open(fixture.save());
     const auto properties = reader.properties("data.txt");
     BOOST_CHECK_EQUAL(properties.comment, comment);
     BOOST_CHECK_EQUAL(properties.time, time_t(946782246)); // 2000-01-02 03:04:06 UTC.
@@ -136,7 +304,7 @@ BOOST_AUTO_TEST_CASE(readsSeparateEntriesConcurrently)
 {
     const string first(512 * 1024, 'a'), second(512 * 1024, 'b');
     Fixture fixture{{"first.txt", first}, {"second.txt", second}};
-    ZipSerialize reader(fixture.save(), false);
+    auto reader = ZipSerialize::open(fixture.save());
     const auto firstEntry = reader.read("first.txt");
     const auto secondEntry = reader.read("second.txt");
     auto firstRead = async(launch::async, [&firstEntry] { return firstEntry(); });
@@ -149,18 +317,18 @@ BOOST_AUTO_TEST_CASE(rejectsLocalNameMismatchAndSwappedNames)
 {
     Fixture fixture{{"good.txt", "signed"}, {"evil.txt", "other"}};
     fixture.bytes[30] = 'x';
-    BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+    BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
     fixture.bytes[30] = 'g';
     for(size_t i = 0; i < 8; ++i)
         swap(fixture.bytes[fixture.central[0] + 46 + i], fixture.bytes[fixture.central[1] + 46 + i]);
-    BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+    BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
 }
 
 BOOST_AUTO_TEST_CASE(rejectsUnindexedEntriesAndOverlaps)
 {
     Fixture fixture{{"one.txt", "one"}, {"two.txt", "two"}};
     fixture.patch(fixture.central[1] + 42, fixture.local[0], 4);
-    BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+    BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
     fixture.patch(fixture.central[1] + 42, fixture.local[1], 4);
     // Leave the first local entry physically present, but remove it from the index.
     const size_t removed = fixture.central[1] - fixture.central[0];
@@ -168,7 +336,7 @@ BOOST_AUTO_TEST_CASE(rejectsUnindexedEntriesAndOverlaps)
     fixture.end -= removed;
     fixture.patch(fixture.end + 8, 1, 2); fixture.patch(fixture.end + 10, 1, 2);
     fixture.patch(fixture.end + 12, removed, 4);
-    BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+    BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
 }
 
 BOOST_AUTO_TEST_CASE(rejectsHeaderFlagsSizesAndDescriptorMismatch)
@@ -177,18 +345,18 @@ BOOST_AUTO_TEST_CASE(rejectsHeaderFlagsSizesAndDescriptorMismatch)
     {
         Fixture fixture{{"data", "content"}};
         fixture.bytes[field] ^= 1;
-        BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+        BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
     }
     Fixture fixture{{"data", "content", true, true}};
     fixture.bytes[fixture.central[0] - 1] ^= 1;
-    BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+    BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
 }
 
 BOOST_AUTO_TEST_CASE(rejectsCorruptAndTruncatedCompressedData)
 {
     Fixture fixture{{"data", "content", true}};
     fixture.bytes[fixture.payload[0]] ^= 0xFF;
-    ZipSerialize corrupt(fixture.save(), false); // Opening must not inflate payloads.
+    auto corrupt = ZipSerialize::open(fixture.save()); // Opening must not inflate payloads.
     BOOST_CHECK_THROW(void(corrupt.read("data")()), Exception);
     Fixture shortened{{"data", "content", true}};
     // Make both headers agree on a compressed stream missing its last byte.
@@ -198,7 +366,7 @@ BOOST_AUTO_TEST_CASE(rejectsCorruptAndTruncatedCompressedData)
     shortened.patch(18, last - shortened.payload[0], 4);
     shortened.patch(shortened.central[0] + 20, last - shortened.payload[0], 4);
     shortened.patch(shortened.end + 16, shortened.central[0], 4);
-    ZipSerialize truncated(shortened.save(), false);
+    auto truncated = ZipSerialize::open(shortened.save());
     BOOST_CHECK_THROW(void(truncated.read("data")()), Exception);
 }
 
@@ -210,11 +378,11 @@ BOOST_AUTO_TEST_CASE(rejectsCompressedTrailingDataAndCRCDisagreement)
     const size_t compressed = fixture.central[0] - fixture.payload[0];
     fixture.patch(18, compressed, 4); fixture.patch(fixture.central[0] + 20, compressed, 4);
     fixture.patch(fixture.end + 16, fixture.central[0], 4);
-    ZipSerialize trailing(fixture.save(), false);
+    auto trailing = ZipSerialize::open(fixture.save());
     BOOST_CHECK_THROW(void(trailing.read("data")()), Exception);
     Fixture crc{{"data", "content"}};
     crc.bytes[crc.payload[0]] ^= 1;
-    ZipSerialize corrupted(crc.save(), false);
+    auto corrupted = ZipSerialize::open(crc.save());
     BOOST_CHECK_THROW(void(corrupted.read("data")()), Exception);
 }
 
@@ -232,7 +400,7 @@ BOOST_AUTO_TEST_CASE(acceptsWideDescriptorsWithoutLegacySizeMarkers)
         fixture.bytes.insert(fixture.bytes.begin() + ptrdiff_t(sizes), wide.begin(), wide.end());
         fixture.central[0] += 8; fixture.end += 8;
         fixture.patch(fixture.end + 16, fixture.central[0], 4);
-        ZipSerialize reader(fixture.save(), false);
+        auto reader = ZipSerialize::open(fixture.save());
         BOOST_CHECK_EQUAL(reader.read("data")(), "content");
     }
 }
@@ -248,18 +416,18 @@ BOOST_AUTO_TEST_CASE(readsBothLocalZip64SizesWithOneMarker)
         const size_t explicitSize = compressedMarker ? content.size() : compressed;
         fixture.patch(explicitField, explicitSize, 4);
         {
-            ZipSerialize reader(fixture.save(), false);
+            auto reader = ZipSerialize::open(fixture.save());
             BOOST_CHECK_EQUAL(reader.read("data")(), content);
         }
 
         // ZIP64 values must not hide a conflicting explicit 32-bit size.
         fixture.patch(explicitField, explicitSize + 1, 4);
-        BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+        BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
         fixture.patch(explicitField, explicitSize, 4);
 
         // One marker still requires both 64-bit sizes inside the extra field.
         fixture.patch(30 + 4 + 2, 8, 2);
-        BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+        BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
     }
 }
 
@@ -274,9 +442,9 @@ BOOST_AUTO_TEST_CASE(limitsUncompressedEntrySize)
             fixture.patch(wide ? 30 + name.size() + 4 : 22, size, width);
             fixture.patch(fixture.central[0] + (wide ? 46 + name.size() + 4 : 24), size, width);
             if(size == ZipSerialize::MAX_ENTRY_SIZE)
-                BOOST_CHECK_EQUAL(ZipSerialize(fixture.save(), false).properties(name).size, size);
+                BOOST_CHECK_EQUAL(ZipSerialize::open(fixture.save()).properties(name).size, size);
             else
-                BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception, [](const Exception &e) {
+                BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception, [](const Exception &e) {
                     return e.msg().contains("uncompressed size exceeds 1 GiB");
                 });
         }
@@ -285,26 +453,26 @@ BOOST_AUTO_TEST_CASE(limitsUncompressedEntrySize)
 BOOST_AUTO_TEST_CASE(rejectsDuplicateNamesWhileOpening)
 {
     Fixture fixture{{"same.txt", "one"}, {"same.txt", "two"}};
-    BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+    BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
 }
 
 BOOST_AUTO_TEST_CASE(rejectsEmptyAndNulNamesWhileOpening)
 {
     {
         Fixture fixture{{"", "data"}};
-        BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception,
+        BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception,
             [](const Exception &e) { return e.msg().contains("ZIP entry name is empty"); });
     }
     const auto invalidName = [](const Exception &e) { return e.msg().contains("Invalid ZIP entry name"); };
     {
         // Native file APIs stop at the NUL, so the file written would not have the checked extension
         Fixture fixture{{"document.cmd\0.pdf"s, "data"}};
-        BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception, invalidName);
+        BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception, invalidName);
     }
     {
         // Distinct bytes, so the duplicate check alone would accept a C-string alias of the real entry
         Fixture fixture{{"META-INF/timestamp.tst\0x"s, "alias"}, {"META-INF/timestamp.tst", "real"}};
-        BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception, invalidName);
+        BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception, invalidName);
     }
 }
 
@@ -313,7 +481,7 @@ BOOST_AUTO_TEST_CASE(checksCRCAtEndOfStreamingExtraction)
     const string content(150000, 'x');
     Fixture fixture{{"data", content}};
     fixture.bytes[fixture.payload[0] + content.size() - 1] ^= 1;
-    ZipSerialize reader(fixture.save(), false);
+    auto reader = ZipSerialize::open(fixture.save());
     auto stream = reader.read("data");
     array<uint8_t, 4096> buffer{};
     BOOST_CHECK_EQUAL(stream(buffer.data(), buffer.size()), buffer.size());
@@ -324,7 +492,7 @@ BOOST_AUTO_TEST_CASE(checksCRCAtEndOfStreamingExtraction)
 BOOST_AUTO_TEST_CASE(verificationErrorsDoNotBecomeEndOfFile)
 {
     const auto rejectsRepeatedReads = [](Fixture &fixture) {
-        ZipSerialize reader(fixture.save(), false);
+        auto reader = ZipSerialize::open(fixture.save());
         auto stream = reader.read("data");
         array<uint8_t, 32> buffer{};
         BOOST_CHECK_THROW(stream(buffer.data(), buffer.size()), Exception);
@@ -348,12 +516,12 @@ BOOST_AUTO_TEST_CASE(verificationErrorsDoNotBecomeEndOfFile)
 BOOST_AUTO_TEST_CASE(rejectsInvalidEndRecordsAndKeepsReadAliveAfterMove)
 {
     Fixture fixture{{"data", "content"}};
-    ZipSerialize original(fixture.save(), false);
+    auto original = ZipSerialize::open(fixture.save());
     auto stream = original.read("data");
     ZipSerialize moved(std::move(original));
     BOOST_CHECK_EQUAL(stream(), "content");
     fixture.bytes.push_back(0);
-    BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+    BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
 }
 
 BOOST_AUTO_TEST_CASE(boundsZip64ValuesByTheirOwnExtraField)
@@ -364,7 +532,7 @@ BOOST_AUTO_TEST_CASE(boundsZip64ValuesByTheirOwnExtraField)
         Fixture fixture{{"data", "content", false, false, true}};
         const size_t extra = central ? fixture.central[0] + 46 + 4 : 30 + 4;
         fixture.patch(extra + 2, 8, 2);
-        BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+        BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
     }
 }
 
@@ -375,7 +543,7 @@ BOOST_AUTO_TEST_CASE(rejectsTruncatedExtraFieldHeaders)
         {
             Fixture fixture{{"data", "content", false, false, true}};
             fixture.patch(central ? fixture.central[0] + 30 : 28, size, 2);
-            BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+            BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
         }
 }
 
@@ -384,7 +552,7 @@ BOOST_AUTO_TEST_CASE(requiresZip64LocatorImmediatelyBeforeEndRecord)
     Fixture fixture{{"data", "content", false, false, true}};
     // A backward scan could still find the locator, but it is no longer adjacent.
     fixture.bytes.insert(fixture.bytes.begin() + ptrdiff_t(fixture.end), 0);
-    BOOST_CHECK_THROW(ZipSerialize(fixture.save(), false), Exception);
+    BOOST_CHECK_THROW(ZipSerialize::open(fixture.save()), Exception);
 }
 
 namespace
@@ -425,7 +593,7 @@ BOOST_AUTO_TEST_CASE(rejectsZip64EndRecordWithExtensibleData)
     fixture.bytes.insert(fixture.bytes.begin() + ptrdiff_t(locator), 4, 0);
     fixture.end += 4;
     fixture.patch(record + 4, 48, 8);
-    BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception, hasMessage("Invalid ZIP64 end record"));
+    BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception, hasMessage("Invalid ZIP64 end record"));
 }
 
 BOOST_AUTO_TEST_CASE(rejectsZip64ExtraFieldValuesWithoutMarkers)
@@ -435,20 +603,20 @@ BOOST_AUTO_TEST_CASE(rejectsZip64ExtraFieldValuesWithoutMarkers)
         // The central extra field still holds the offset, but its marker is gone.
         Fixture fixture{{"data", "content", false, false, true}};
         fixture.patch(fixture.central[0] + 42, 0, 4);
-        BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception, invalidSize);
+        BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception, invalidSize);
     }
     {
         Fixture fixture{{"data", "content", false, false, true}};
         fixture.patch(fixture.central[0] + 20, 7, 4);
         fixture.patch(fixture.central[0] + 24, 7, 4);
         fixture.patch(fixture.central[0] + 42, 0, 4);
-        BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception, invalidSize);
+        BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception, invalidSize);
     }
     {
         Fixture fixture{{"data", "content", false, false, true}};
         fixture.patch(18, 7, 4);
         fixture.patch(22, 7, 4);
-        BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception, invalidSize);
+        BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception, invalidSize);
     }
 }
 
@@ -460,13 +628,13 @@ BOOST_AUTO_TEST_CASE(rejectsZip64LocalSizesWithDataDescriptor)
         addExtraField(fixture, false, 0x0001, sizes);
         fixture.patch(18, 0xFFFFFFFF, 4);
         fixture.patch(22, 0xFFFFFFFF, 4);
-        BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception,
+        BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception,
             hasMessage("ZIP64 local header sizes with a data descriptor"));
     }
     {
         Fixture fixture{{"data", "content", true, true}};
         addExtraField(fixture, false, 0x0001, sizes);
-        BOOST_CHECK_EXCEPTION(ZipSerialize(fixture.save(), false), Exception,
+        BOOST_CHECK_EXCEPTION(ZipSerialize::open(fixture.save()), Exception,
             hasMessage("Invalid ZIP64 extra field size"));
     }
 }
@@ -483,11 +651,11 @@ BOOST_AUTO_TEST_CASE(rejectsUnicodePathExtraField)
     {
         Fixture rejected{{string(name), "content"}};
         addExtraField(rejected, central, 0x7075, unicodePath);
-        BOOST_CHECK_EXCEPTION(ZipSerialize(rejected.save(), false), Exception,
+        BOOST_CHECK_EXCEPTION(ZipSerialize::open(rejected.save()), Exception,
             hasMessage("Unsupported ZIP Unicode path extra field"));
         Fixture accepted{{string(name), "content"}};
         addExtraField(accepted, central, 0x5455, timestamp);
-        BOOST_CHECK_EQUAL(ZipSerialize(accepted.save(), false).read(name)(), "content");
+        BOOST_CHECK_EQUAL(ZipSerialize::open(accepted.save()).read(name)(), "content");
     }
 }
 
@@ -501,7 +669,7 @@ BOOST_AUTO_TEST_CASE(checksEntryNameEncoding)
             fixture.patch(6, utf8, 2);
             fixture.patch(fixture.central[0] + 8, utf8, 2);
         }
-        return ZipSerialize(fixture.save(), false).list().size();
+        return ZipSerialize::open(fixture.save()).list().size();
     };
     BOOST_CHECK_EQUAL(open("\xC3\xB5\xC3\xA4\xF0\x9F\x93\x84.txt", true), 1U);
     // Overlong, surrogate, above U+10FFFF, truncated and stray continuation bytes
@@ -520,7 +688,7 @@ BOOST_AUTO_TEST_CASE(handlesExactOutputBufferBoundary)
     // zlib 1.4 reports it immediately; both must validate the same content.
     const string content(65536, 'x');
     Fixture fixture{{"data", content, true}};
-    ZipSerialize reader(fixture.save(), false);
+    auto reader = ZipSerialize::open(fixture.save());
     BOOST_CHECK_EQUAL(reader.read("data").operator()<string>(content.size()), content);
 }
 
@@ -533,7 +701,7 @@ BOOST_AUTO_TEST_CASE(mimetypeCompatibility)
         for(string_view prefix: prefixes)
         {
             Fixture fixture{{"mimetype", string(prefix).append(mimetype), compressed}};
-            ZipSerialize zip(fixture.save(), false);
+            auto zip = ZipSerialize::open(fixture.save());
             if(prefix.empty() || prefix == "\xEF\xBB\xBF")
                 BOOST_CHECK_EQUAL(zip.mimetype(), mimetype);
             else
@@ -557,11 +725,11 @@ BOOST_AUTO_TEST_CASE(reportsWhyFileCannotBeOpenedOrCreated)
     const auto &missingDir = reason;
 #endif
     const auto missingPath = util::File::decodeName(missing);
-    BOOST_CHECK_EXCEPTION(ZipSerialize(missingPath, false), Exception, [&](const Exception &e) {
+    BOOST_CHECK_EXCEPTION(ZipSerialize::open(missingPath), Exception, [&](const Exception &e) {
         return e.msg() == "Failed to open ZIP file '" + missingPath + "': " + reason;
     });
     const auto created = util::File::decodeName(missing / "container.asice");
-    BOOST_CHECK_EXCEPTION(ZipSerialize(created, true), Exception, [&](const Exception &e) {
+    BOOST_CHECK_EXCEPTION(ZipSerialize::create(created), Exception, [&](const Exception &e) {
         return e.msg() == "Failed to create ZIP file '" + created + "': " + missingDir;
     });
 }
@@ -571,7 +739,7 @@ BOOST_AUTO_TEST_CASE(extractsOnlyReportedRootFilesForSiVa)
     Fixture fixture{{"mimetype", "application/vnd.etsi.asic-e+zip"}, {"document.txt", "signed", true, true},
         {"unsigned.txt", "unsigned"}, {"META-INF/signature.p7s", "signature", true}, {"META-INF/", "", true, true},
         {"nested/signed.txt", "nested", true, true}};
-    ZipSerialize reader(fixture.save(), false);
+    auto reader = ZipSerialize::open(fixture.save());
     size_t extracted = 0;
     extractSiVaDataFiles(reader, reader.list(), {"mimetype", "document.txt", "nested/signed.txt"}, [&](string_view file) {
         ++extracted;
@@ -590,7 +758,7 @@ BOOST_AUTO_TEST_CASE(rejectsCorruptSkippedSiVaEntries)
             // The local and central headers agree, but the empty entry has CRC 0.
             fixture.patch(fixture.local[1] + 14, 1, 4);
             fixture.patch(fixture.central[1] + 16, 1, 4);
-            ZipSerialize reader(fixture.save(), false);
+            auto reader = ZipSerialize::open(fixture.save());
             BOOST_CHECK_THROW(extractSiVaDataFiles(reader, reader.list(), {"document.txt", "nested/signed.txt"},
                 [&](string_view file) { BOOST_CHECK_EQUAL(reader.read(file)(), "signed"); }), Exception);
         }
@@ -605,7 +773,7 @@ BOOST_AUTO_TEST_CASE(rejectsLocalFilesHiddenInSkippedSiVaEntries)
             {"document.txt", "replacement"}};
         fixture.hideLocalFile(2, "document.txt", "original");
 
-        ZipSerialize reader(fixture.save(), false);
+        auto reader = ZipSerialize::open(fixture.save());
         BOOST_CHECK_EQUAL(reader.read("document.txt")(), "replacement");
         BOOST_CHECK_THROW(extractSiVaDataFiles(reader, reader.list(), {"document.txt"},
             [&](string_view file) { BOOST_CHECK_EQUAL(reader.read(file)(), "replacement"); }), Exception);

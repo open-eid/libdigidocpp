@@ -61,7 +61,6 @@ namespace digidoc
       public:
           Digest(std::string_view uri = {});
           void update(const unsigned char *data, size_t length) const;
-          void update(std::istream &is) const;
           std::vector<unsigned char> result(const std::vector<unsigned char> &data) const;
           std::vector<unsigned char> result() const;
           std::string uri() const;

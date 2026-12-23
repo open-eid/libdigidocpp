@@ -94,7 +94,7 @@ SiVaContainer::SiVaContainer(const string &path, ContainerOpenCB *cb, bool useHa
     }
     else if(File::fileExtension(path, {"asice", "sce", "asics", "scs"}))
     {
-        z.emplace(path, false);
+        z.emplace(ZipSerialize::open(path));
         list = z->list();
         if(list.front() != "mimetype")
             throw UnknownFile {};

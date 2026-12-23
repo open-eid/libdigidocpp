@@ -604,7 +604,7 @@ unique_ptr<Container> Container::openPtr(const string &path, ContainerOpenCB *cb
  * Saves the container.
  *
  * @throws Exception is thrown if there was a failure saving container. For example added
- * data file does not exist.
+ * data file does not exist or cannot be read completely.
  */
 
 /**

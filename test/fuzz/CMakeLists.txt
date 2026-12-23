@@ -9,7 +9,7 @@ foreach(target ZipSerializeFuzzer ZipSerializeDiffFuzzer)
     add_executable(${target} ${target}.cpp ../../src/util/ZipSerialize.cpp)
     target_compile_options(${target} PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined)
     target_link_options(${target} PRIVATE -fsanitize=fuzzer,address,undefined)
-    target_link_libraries(${target} digidocpp digidocpp_tsl minizip)
+    target_link_libraries(${target} digidocpp digidocpp_tsl ZLIB::ZLIB)
     add_test(NAME ${target}Corpus
         COMMAND ${target} -runs=0 -timeout=10 ${CMAKE_CURRENT_SOURCE_DIR}/corpus
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}

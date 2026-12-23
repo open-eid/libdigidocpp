@@ -600,7 +600,13 @@ bool TSL::validateRemoteDigest(const string &url)
 
     Digest sha(URI_SHA256);
     ifstream is(File::encodeName(path), ifstream::binary);
-    sha.update(is);
+    array<unsigned char, 10240> buf{};
+    while(is)
+    {
+        is.read((char*)buf.data(), streamsize(buf.size()));
+        if(auto size = is.gcount(); size > 0)
+            sha.update(buf.data(), size_t(size));
+    }
 
     if(!digest.empty() && digest != sha.result())
         THROW("TSL %.*s remote digest does not match local. TSL might be outdated", STR_VIEW_FMT(territory()));

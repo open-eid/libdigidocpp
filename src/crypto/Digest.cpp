@@ -9,9 +9,6 @@
 #include <openssl/evp.h>
 #include <openssl/x509.h>
 
-#include <array>
-#include <istream>
-
 using namespace std;
 using namespace digidoc;
 
@@ -213,25 +210,6 @@ void Digest::update(const unsigned char *data, size_t length) const
         THROW("Can not update digest value from NULL pointer.");
     if(EVP_DigestUpdate(d.get(), data, length) != 1)
         THROW_OPENSSLEXCEPTION("Failed to update %s digest value", uri().c_str());
-}
-
-/**
- * Add data for digest calculation. After calling <code>result()</code> SHA context
- * is uninitialized and this method should not be called.
- *
- * @param is stream to add for digest calculation.
- * @throws Exception throws exception if update failed.
- * @see result()
- */
-void Digest::update(istream &is) const
-{
-    array<unsigned char, 10240> buf{};
-    while(is)
-    {
-        is.read((char*)buf.data(), streamsize(buf.size()));
-        if(is.gcount() > 0)
-            update(buf.data(), size_t(is.gcount()));
-    }
 }
 
 /**

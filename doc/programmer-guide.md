@@ -116,6 +116,11 @@ modification time captured when it was added. A file added from a stream uses
 the stored ZIP modification time for that name if available, or the time of
 its first save otherwise.
 
+Signing or saving an ASiC container fails if a data file stream cannot be
+rewound, reports a read error, or returns a different number of bytes than its
+size when it was added. Open file streams in binary mode: on Windows, text mode
+changes the number of bytes read.
+
 > [!WARNING]
 > When importing an XAdES signature into an ASiC-E container, make sure each
 > data file's MIME type in `manifest.xml` matches the signed `MimeType` in

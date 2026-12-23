@@ -11,6 +11,7 @@
 #include <ctime>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace digidoc
@@ -22,6 +23,8 @@ class ZipSerialize
 {
     struct Reader;
     struct ReadImpl;
+    struct WriteImpl;
+    struct Writer;
 public:
     static constexpr uint64_t MAX_ENTRY_SIZE = 1ULL*1024*1024*1024;
     static constexpr uint64_t MAX_TOTAL_SIZE = 2ULL*1024*1024*1024;
@@ -50,13 +53,15 @@ public:
         size_t size;
     };
     struct Write {
+        explicit Write(std::unique_ptr<WriteImpl> &&impl) noexcept;
+        ~Write() noexcept;
         void operator ()(const void *data, size_t size) const;
         template<ByteContainer T>
         constexpr void operator ()(const T &data) const
         {
             operator ()(data.data(), data.size());
         }
-        std::unique_ptr<void, int (*)(void*)> d;
+        std::unique_ptr<WriteImpl> d;
     };
 
     struct Properties {
@@ -65,9 +70,11 @@ public:
         unsigned long size;
     };
 
-    ZipSerialize(std::string_view path, bool create);
+    static ZipSerialize create(std::string_view path);
+    static ZipSerialize open(std::string_view path);
     ZipSerialize(ZipSerialize &&) noexcept;
     ~ZipSerialize() noexcept;
+    void finish();
 
     std::vector<std::string_view> list() const;
     Write addFile(std::string_view containerPath, const Properties &prop, bool compress = true) const;
@@ -77,7 +84,8 @@ public:
     uint64_t totalUncompressedSize() const noexcept;
 
 private:
-    std::unique_ptr<void, int(*)(void*)> d;
-    std::shared_ptr<Reader> reader;
+    ZipSerialize() noexcept;
+    std::unique_ptr<Writer> writer;
+    std::unique_ptr<Reader> reader;
 };
 }

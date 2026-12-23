@@ -174,7 +174,7 @@ unique_ptr<Container> ASiC_S::openInternal(const string &path, ContainerOpenCB *
     optional<ZipSerialize> z;
     try
     {
-        z.emplace(path, false);
+        z.emplace(ZipSerialize::open(path));
         if(z->list().front() == "mimetype")
         {
             if(z->mimetype() != MIMETYPE_ASIC_S)

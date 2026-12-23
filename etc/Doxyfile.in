@@ -1119,7 +1119,6 @@ EXCLUDE_PATTERNS       = */crypto/Connect.* \
                          */crypto/TS.* \
                          */crypto/TSL.* \
                          */crypto/pkcs11.* \
-                         */minizip/* \
                          */util/* \
                          */digidoc-tool.cpp \
                          */SignatureXAdES*.* \
