@@ -30,6 +30,12 @@
   key-rollover intermediate to reach the TSL-listed `inter.crt`; its root
   `ca.crt` is not needed. The rollover uses a new EC key and does not consume
   `inter.crt`'s path-length constraint.
+* `asice-lta-signedproperties-c14n.asice` - XAdES BASELINE-LTA signature created
+  with EU DSS 6.5.1 and the test ID card of JÕEORG,JAAK-KRISTJAN, using the
+  `http://demo.sk.ee/tsa` time-stamping service and the card's demo OCSP
+  responder. Its `SignedProperties` Reference uses Canonical XML 1.0 and its
+  archive time-stamp Exclusive XML Canonicalization, so it tests that the
+  archive time-stamp digest uses the Reference's transform.
 
 ## Certificate fixtures
 

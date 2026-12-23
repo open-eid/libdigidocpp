@@ -36,7 +36,9 @@ void SignatureXAdES_LTA::calcArchiveDigest(const Digest &digest, string_view can
             auto sp = qualifyingProperties()/"SignedProperties";
             if(uri.front() != '#' || sp["Id"] != uri.substr(1))
                 THROW("Invalid SignedProperties ID");
-            signatures->c14n(digest, canonicalizationMethod, sp);
+            // EN 319 132-1 clause 5.5.2.2 step 3 c): the output of the Reference's canonicalization transform is used as is
+            auto transform = ref/"Transforms"/"Transform";
+            signatures->c14n(digest, transform ? transform["Algorithm"] : canonicalizationMethod, sp);
             continue;
         }
 
