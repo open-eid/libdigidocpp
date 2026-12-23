@@ -48,6 +48,8 @@
 #include <optional>
 #include <thread>
 
+#define VERSION_CHECK(major, minor, patch) (((major)<<16)|((minor)<<8)|(patch))
+
 namespace digidoc
 {
 
@@ -194,6 +196,7 @@ private:
 };
 
 bool isDecompressionLimit(const Exception &e) { return exceptionContains(e, "ZIP decompression limit exceeded"); }
+bool isDoctype(const Exception &e) { return e.msg() == "XML document must not contain a DOCTYPE declaration"; }
 bool isEntryCountLimit(const Exception &e) { return exceptionContains(e, "maximum entry count"); }
 bool isDataFileCountLimit(const Exception &e) { return exceptionContains(e, "maximum data file count of 1000"); }
 
@@ -2505,16 +2508,30 @@ BOOST_AUTO_TEST_CASE(SchemaPathWithSpaces)
 
 BOOST_AUTO_TEST_CASE(XMLBomb)
 {
-    BOOST_CHECK_THROW(XMLDocument("xml-bomb-attr.xml"), Exception);
-    BOOST_CHECK_THROW(XMLDocument("xml-bomb-cont.xml"), Exception);
+    BOOST_CHECK_EXCEPTION(XMLDocument("xml-bomb-attr.xml"), Exception, isDoctype);
+    BOOST_CHECK_EXCEPTION(XMLDocument("xml-bomb-cont.xml"), Exception, isDoctype);
     if(std::fstream f{"xml-bomb-attr.xml"})
-        BOOST_CHECK_THROW(XMLDocument::openStream(f), Exception);
+        BOOST_CHECK_EXCEPTION(XMLDocument::openStream(f), Exception, isDoctype);
     if(std::fstream f{"xml-bomb-cont.xml"})
-        BOOST_CHECK_THROW(XMLDocument::openStream(f), Exception);
+        BOOST_CHECK_EXCEPTION(XMLDocument::openStream(f), Exception, isDoctype);
     if(std::fstream f{"xml-bomb-attr.xml"})
-        BOOST_CHECK_THROW(XMLDocument::openStream(f, {}, true), Exception);
+        BOOST_CHECK_EXCEPTION(XMLDocument::openStream(f, {}, true), Exception, isDoctype);
     if(std::fstream f{"xml-bomb-cont.xml"})
-        BOOST_CHECK_THROW(XMLDocument::openStream(f, {}, true), Exception);
+        BOOST_CHECK_EXCEPTION(XMLDocument::openStream(f, {}, true), Exception, isDoctype);
+}
+
+BOOST_AUTO_TEST_CASE(XMLDoctype)
+{
+    for(bool hugeFile: {false, true})
+    {
+        for(const char *xml: {"<?xml version=\"1.0\"?><!DOCTYPE root><root/>", "<!DOCTYPE root []><root/>"})
+        {
+            std::istringstream is(xml);
+            BOOST_CHECK_EXCEPTION(XMLDocument::openStream(is, {}, hugeFile), Exception, isDoctype);
+        }
+        std::istringstream is("<root/>");
+        BOOST_CHECK_NO_THROW(XMLDocument::openStream(is, {}, hugeFile));
+    }
 }
 BOOST_AUTO_TEST_CASE(XMLUnicodePath)
 {
@@ -2574,11 +2591,7 @@ BOOST_AUTO_TEST_CASE(XMLXXE)
     for(const auto &payload : payloads) {
         for(bool huge : {false, true}) {
             std::istringstream is{std::string(payload)};
-            auto doc = XMLDocument::openStream(is, {}, huge);
-            xmlChar *raw = xmlNodeGetContent(doc.d);
-            std::string_view text = raw ? (const char*)raw : "";
-            BOOST_CHECK(!text.contains("XXESENTINEL"));
-            xmlFree(raw);
+            BOOST_CHECK_EXCEPTION(XMLDocument::openStream(is, {}, huge), Exception, isDoctype);
         }
 
         const auto path = (fs::temp_directory_path() /
@@ -2589,11 +2602,7 @@ BOOST_AUTO_TEST_CASE(XMLXXE)
         out.close();
         BOOST_REQUIRE(out.good());
 
-        auto doc = XMLDocument(path);
-        xmlChar *raw = xmlNodeGetContent(doc.d);
-        std::string_view text = raw ? (const char*)raw : "";
-        BOOST_CHECK(!text.contains("XXESENTINEL"));
-        xmlFree(raw);
+        BOOST_CHECK_EXCEPTION(XMLDocument{path}, Exception, isDoctype);
         fs::remove(path);
     }
 }
