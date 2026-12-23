@@ -23,6 +23,7 @@ add_executable(ConnectTests ConnectTests.cpp)
 add_executable(X509CertStoreTests X509CertStoreTests.cpp ../src/crypto/X509CertStore.cpp)
 add_executable(OCSPTests OCSPTests.cpp Responder.cpp Responder.h ../src/crypto/OCSP.cpp ../src/crypto/X509CertStore.cpp)
 add_executable(ZipSerializeTests ZipSerializeTests.cpp ../src/util/ZipSerialize.cpp)
+add_executable(UtilTests UtilTests.cpp)
 target_link_libraries(unittests digidocpp digidocpp_tsl ${BOOST_TEST} ZLIB::ZLIB minizip)
 target_link_libraries(SiVaTests digidocpp digidocpp_tsl ${BOOST_TEST} ZLIB::ZLIB minizip ${CMAKE_DL_LIBS})
 target_link_libraries(TSLTests digidocpp digidocpp_tsl ${BOOST_TEST})
@@ -30,6 +31,7 @@ target_link_libraries(ConnectTests digidocpp digidocpp_tsl ${BOOST_TEST} ZLIB::Z
 target_link_libraries(X509CertStoreTests digidocpp digidocpp_tsl ${BOOST_TEST} ${CMAKE_DL_LIBS})
 target_link_libraries(OCSPTests digidocpp digidocpp_tsl ${BOOST_TEST})
 target_link_libraries(ZipSerializeTests digidocpp digidocpp_tsl ${BOOST_TEST} minizip)
+target_link_libraries(UtilTests digidocpp digidocpp_tsl ${BOOST_TEST})
 add_test(NAME ZipSerializeTests COMMAND ZipSerializeTests
     WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>
 )
@@ -65,6 +67,10 @@ add_test(NAME X509CertStoreTests
 )
 add_test(NAME OCSPTests
     COMMAND OCSPTests
+    WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>
+)
+add_test(NAME UtilTests
+    COMMAND UtilTests
     WORKING_DIRECTORY $<TARGET_FILE_DIR:digidocpp>
 )
 

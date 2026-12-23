@@ -127,4 +127,62 @@ inline void requireXMLText(std::string_view value, std::string_view field)
     THROW("XML 1.0 character U+%04X at byte offset %zu is not allowed in %.*s",
         unsigned(error.codePoint), error.offset, STR_VIEW_FMT(field));
 }
+
+constexpr bool isMediaType(std::string_view value) noexcept
+{
+    auto token = [&value] {
+        size_t length = 0;
+        for(; length < value.size(); ++length)
+        {
+            if(const auto c = static_cast<uint8_t>(value[length]);
+                c <= 0x20 || c >= 0x7F || std::string_view(R"(()<>@,;:\"/[]?=)").contains(char(c)))
+                break;
+        }
+        value.remove_prefix(length);
+        return length > 0;
+    };
+    auto skip = [&value](char c) {
+        if(!value.starts_with(c))
+            return false;
+        value.remove_prefix(1);
+        return true;
+    };
+    auto whitespace = [&value] {
+        while(value.starts_with(' ') || value.starts_with('\t'))
+            value.remove_prefix(1);
+    };
+    auto quoted = [&value, &skip] {
+        skip('"');
+        while(!value.empty())
+        {
+            auto c = static_cast<uint8_t>(value.front());
+            value.remove_prefix(1);
+            if(c == '"')
+                return true;
+            if(c == '\\')
+            {
+                if(value.empty())
+                    return false;
+                c = static_cast<uint8_t>(value.front());
+                value.remove_prefix(1);
+            }
+            if(c != '\t' && (c < 0x20 || c >= 0x7F))
+                return false;
+        }
+        return false;
+    };
+    if(!token() || !skip('/') || !token())
+        return false;
+    for(;;)
+    {
+        whitespace();
+        if(value.empty())
+            return true;
+        if(!skip(';'))
+            return false;
+        whitespace();
+        if(!token() || !skip('=') || !(value.starts_with('"') ? quoted() : token()))
+            return false;
+    }
+}
 }
