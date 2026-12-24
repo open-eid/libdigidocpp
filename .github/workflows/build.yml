@@ -234,7 +234,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7
     - name: Install dependencies
       run: sudo apt update -qq && sudo apt install --no-install-recommends -y clang libclang-rt-18-dev ninja-build ${UBUNTU_DEPS}
     - name: Build
