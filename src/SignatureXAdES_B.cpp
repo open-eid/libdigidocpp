@@ -456,7 +456,8 @@ void SignatureXAdES_B::validate(const string &policy) const
         cb_doc = bdoc;
         cb_exception = &exception;
         bool result = XMLDocument::verifySignature(signature, cert, &exception,
-            xmlSecTransformUriTypeEmpty | xmlSecTransformUriTypeSameDocument | xmlSecTransformUriTypeRemote);
+            xmlSecTransformUriTypeEmpty | xmlSecTransformUriTypeSameDocument |
+            xmlSecTransformUriTypeLocal | xmlSecTransformUriTypeRemote);
         cb_doc = {};
         cb_exception = {};
         if(!result)

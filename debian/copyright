@@ -114,17 +114,6 @@ Comment: vcpkg overlay ports copied from https://github.com/microsoft/vcpkg,
  with local changes.
 License: Expat
 
-Files: vcpkg-ports/xmlsec/xmlsec1-1.3.13.legacy.patch
-Copyright: Estonian Information System Authority
-Comment: Backport to xmlsec1 1.3.13 of the upstream option accepting RSA
- PKCS#1 signatures whose DigestInfo omits the ASN.1 NULL algorithm
- parameter. Applied by the vcpkg xmlsec overlay port and by the Ubuntu
- release-package build described in README.md.
- .
- Licensed to match xmlsec1 itself (MIT, Aleksey Sanin) rather than this
- library's LGPL, as merged upstream. The diff context is xmlsec1's own code.
-License: Expat
-
 Files: examples/android/gradlew*
        examples/android/gradle/wrapper/*
        examples/java/gradlew*

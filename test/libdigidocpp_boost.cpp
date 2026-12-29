@@ -1629,6 +1629,48 @@ BOOST_AUTO_TEST_CASE(signature_must_cover_every_data_file)
     }
 }
 
+BOOST_AUTO_TEST_CASE(signature_covers_many_and_empty_data_files)
+{
+    PKCS12Signer signer("signer1.p12", "signer1");
+    signer.setProfile("BES");
+    for(auto [count, content]: {pair<size_t, const char*>{20, "data"}, pair<size_t, const char*>{1, ""}})
+    BOOST_TEST_CONTEXT(count)
+    {
+        TemporaryContainer temporary;
+        auto d = Container::createPtr(temporary.name());
+        for(size_t i = 0; i < count; ++i)
+            d->addDataFile(make_unique<istringstream>(content), "file-" + to_string(i), "text/plain");
+        auto *signature = d->prepareSignature(&signer);
+        signature->setSignatureValue(signer.sign(signature->signatureMethod(), signature->dataToSign()));
+        // The B-level signature fails only for its missing LT properties
+        BOOST_CHECK_EXCEPTION(signature->validate(), Exception, [](const Exception &e) {
+            const auto causes = e.causes();
+            return causes.size() == 1 && causes.front().msg() == "UnsignedProperties block 'UnsignedSignatureProperties' is missing.";
+        });
+    }
+}
+
+BOOST_AUTO_TEST_CASE(FileSchemeReferenceURI)
+{
+    // The URI names an existing file on disk, but only container files may be read
+    TemporaryContainer temporary;
+    copyZip("adoc-no-dataobjectformat.adoc", temporary.name(), [](string_view name, string &data) {
+        constexpr string_view uri = R"(URI="test1.txt")";
+        if(name != "META-INF/signatures0.xml")
+            return;
+        const auto pos = data.find(uri);
+        BOOST_REQUIRE(pos != string::npos);
+        // A Windows path starts with a drive letter and needs a third slash
+        data.replace(pos, uri.size(), string(R"(URI="file://)")
+            .append(DATA_DIR[0] == '/' ? "" : "/").append(DATA_DIR R"(/signer1.p12")"));
+    });
+    auto d = Container::openPtr(temporary.name());
+    BOOST_REQUIRE_EQUAL(d->signatures().size(), 1U);
+    BOOST_CHECK_EXCEPTION(d->signatures().front()->validate(), Exception, [](const Exception &e) {
+        return exceptionContains(e, "Failed to locate file");
+    });
+}
+
 BOOST_AUTO_TEST_CASE(LeadingSlashReferenceURI)
 {
     // URI="/test1.txt" is not a container-relative reference, so it does not match test1.txt
@@ -2531,6 +2573,54 @@ BOOST_AUTO_TEST_CASE(XMLUnicodePath)
     BOOST_CHECK_EQUAL(string_view(doc), "unicode path");
     fs::remove(util::File::encodeName(path));
 }
+#if VERSION_CHECK(XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR, XMLSEC_VERSION_SUBMINOR) >= VERSION_CHECK(1, 3, 14)
+BOOST_AUTO_TEST_CASE(RSADigestInfoWithoutNull)
+{
+    constexpr array<unsigned char, 19> withNull {0x30, 0x31, 0x30, 0x0D,
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20};
+    constexpr array<unsigned char, 17> withoutNull {0x30, 0x2F, 0x30, 0x0B,
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x04, 0x20};
+
+    istringstream is("<root><ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:SignedInfo>"
+        "<ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>"
+        "<ds:SignatureMethod Algorithm=\"" URI_RSA_SHA256 "\"/><ds:Reference URI=\"\"><ds:Transforms>"
+        "<ds:Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/></ds:Transforms>"
+        "<ds:DigestMethod Algorithm=\"" URI_SHA256 "\"/><ds:DigestValue/></ds:Reference>"
+        "</ds:SignedInfo><ds:SignatureValue/></ds:Signature></root>");
+    auto doc = XMLDocument::openStream(is);
+    auto signature = doc/XMLName{"Signature", DSIG_NS};
+    BOOST_REQUIRE(signature);
+    constexpr string_view content = "<root></root>";
+    Digest reference(URI_SHA256);
+    reference.update(reinterpret_cast<const unsigned char*>(content.data()), content.size());
+    signature/"SignedInfo"/"Reference"/"DigestValue" = reference.result();
+    Digest signedInfo(URI_SHA256);
+    doc.c14n(signedInfo, "http://www.w3.org/2001/10/xml-exc-c14n#", signature/"SignedInfo");
+    const vector<unsigned char> digest = signedInfo.result();
+
+    const auto signer = loadPKCS12("signer1.p12", "signer1");
+    const X509Cert cert(signer.cert.get());
+    auto verify = [&](span<const unsigned char> prefix, bool validDigest) {
+        vector<unsigned char> digestInfo(prefix.begin(), prefix.end());
+        digestInfo.insert(digestInfo.end(), digest.begin(), digest.end());
+        if(!validDigest)
+            digestInfo.back() ^= 1;
+        vector<unsigned char> value(size_t(EVP_PKEY_get_size(signer.key.get())));
+        size_t size = value.size();
+        auto ctx = make_unique_ptr<EVP_PKEY_CTX_free>(EVP_PKEY_CTX_new(signer.key.get(), nullptr));
+        BOOST_REQUIRE(ctx);
+        BOOST_REQUIRE(EVP_PKEY_sign_init(ctx.get()) == 1);
+        BOOST_REQUIRE(EVP_PKEY_CTX_set_rsa_padding(ctx.get(), RSA_PKCS1_PADDING) == 1);
+        BOOST_REQUIRE(EVP_PKEY_sign(ctx.get(), value.data(), &size, digestInfo.data(), digestInfo.size()) == 1);
+        signature/"SignatureValue" = value;
+        return XMLDocument::verifySignature(signature, cert);
+    };
+    BOOST_CHECK(verify(withNull, true));
+    BOOST_CHECK(!verify(withNull, false));
+    BOOST_CHECK(verify(withoutNull, true));
+    BOOST_CHECK(!verify(withoutNull, false));
+}
+#endif
 BOOST_AUTO_TEST_CASE(XMLXXE)
 {
     BOOST_REQUIRE(fs::exists("xxe-sentinel.txt"));
