@@ -51,14 +51,9 @@
 ### Ubuntu release packages
 
 The Ubuntu packages published by RIA do not use the distribution's xmlsec.
-They link a patched xmlsec 1.3 statically into libdigidocpp:
+They link xmlsec 1.3.14 statically into libdigidocpp:
 
 * xmlsec 1.2, shipped by Ubuntu 22.04 and 24.04, does not support SHA-3.
-* [xmlsec1-1.3.13.legacy.patch](vcpkg-ports/xmlsec/xmlsec1-1.3.13.legacy.patch)
-  backports the upstream option that libdigidocpp sets to let older RSA
-  signatures validate when their PKCS#1 DigestInfo omits the NULL algorithm
-  parameter. The vcpkg builds apply the same patch through the `xmlsec`
-  overlay port in `vcpkg-ports/`.
 * Static linking leaves the distribution's `libxmlsec1` package untouched for
   other software.
 
@@ -67,10 +62,9 @@ To build the same way:
 1. Build and install xmlsec next to the libdigidocpp checkout
 
         sudo apt install build-essential
-        curl -LO https://github.com/lsh123/xmlsec/releases/download/1.3.13/xmlsec1-1.3.13.tar.gz
-        tar xf xmlsec1-1.3.13.tar.gz
-        cd xmlsec1-1.3.13
-        patch -Np1 -i ../libdigidocpp/vcpkg-ports/xmlsec/xmlsec1-1.3.13.legacy.patch
+        curl -LO https://github.com/lsh123/xmlsec/releases/download/1.3.14/xmlsec1-1.3.14.tar.gz
+        tar xf xmlsec1-1.3.14.tar.gz
+        cd xmlsec1-1.3.14
         ./configure --prefix=/opt/xmlsec1-static \
           --disable-dependency-tracking \
           --disable-shared \

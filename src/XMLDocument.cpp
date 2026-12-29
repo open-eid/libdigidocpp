@@ -22,6 +22,10 @@ bool XMLDocument::verifySignature(XMLNode signature, const X509Cert &cert, [[may
 #ifdef XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS
     ctx->flags |= XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS;
 #endif
+#ifdef XMLSEC_DSIG_FLAGS_ALLOW_EMPTY_INPUT
+    ctx->flags |= XMLSEC_DSIG_FLAGS_ALLOW_EMPTY_INPUT;
+    ctx->maxReferences = 0;
+#endif
     ctx->enabledReferenceUris = referenceUris;
     auto pkey = make_unique_ptr<EVP_PKEY_free>(X509_get_pubkey(cert.handle()));
     if(!pkey) return false;
