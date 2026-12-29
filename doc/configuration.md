@@ -41,7 +41,9 @@ their default locations depending on the environment:
 - in case of Linux environment:
   - the global configuration file is looked up from a location in the file
     system: `/etc/digidocpp/digidocpp.conf`
-  - user configuration file is looked up from `$HOME/.digidocpp/digidocpp.conf`
+  - user configuration file is looked up from `$XDG_CONFIG_HOME/digidocpp/digidocpp.conf`
+    (default `$HOME/.config/digidocpp/digidocpp.conf`). Files from the previous
+    location `$HOME/.digidocpp` are moved automatically.
 
 It is also possible to load global configuration file from a non-default
 location. In this case, call out the configuration file's initialization method
@@ -200,7 +202,9 @@ parameters listed below.
   read in by the library. Set this parameter with your own value to change the
   default directories:
   - in Windows environment: `%APPDATA%\digidocpp\tsl`,
-  - in Linux ja OSX environments: `$HOME/.digidocpp/tsl`
+  - in Linux environment: `$XDG_CACHE_HOME/digidocpp/tsl` (default
+    `$HOME/.cache/digidocpp/tsl`),
+  - in macOS environment: `$HOME/.digidocpp/tsl`
 - `tsl.onlineDigest` – Additional feature to optimize TSL updating process. By
   default, the value is "true", meaning that during each initialization of the
   library, it is checked if there is a newer TSL list published, even if the

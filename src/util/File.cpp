@@ -46,6 +46,10 @@ using f_statbuf = struct _stat64;
 using f_statbuf = struct stat;
 #endif
 
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(ANDROID)
+#define USE_XDG_BASE_DIR
+#endif
+
 
 string File::decodeName(const fs::path &path)
 {
@@ -237,6 +241,86 @@ string File::digidocppPath()
     if(getpwuid_r(geteuid(), &pwbuf, buf.data(), buf.size(), &pw) != 0 || !pw)
         THROW("Failed to get home directory");
     return path(pw->pw_dir, ".digidocpp");
+#endif
+}
+
+#ifdef USE_XDG_BASE_DIR
+/**
+ * Resolves the library directory below an XDG base directory.
+ * The specification requires relative paths in the variables to be ignored.
+ */
+static string xdgPath(const char *variable, string_view homeFallback)
+{
+    if(const char *base = getenv(variable); base && *base == '/')
+        return File::path(base, "digidocpp");
+    string home(File::directory(File::digidocppPath()));
+    return File::path(File::path(std::move(home), homeFallback), "digidocpp");
+}
+
+/**
+ * Moves file or directory unless the target already exists.
+ */
+static void moveIfMissing(const string &from, const string &to)
+{
+    error_code ec;
+    const auto source = File::encodeName(from);
+    const auto target = File::encodeName(to);
+    if(!fs::exists(source, ec) || fs::exists(target, ec))
+        return;
+    try {
+        File::createDirectory(File::directory(to));
+    } catch(const Exception &e) {
+        WARN("Failed to move '%s' to '%s': %s", from.c_str(), to.c_str(), e.msg().c_str());
+        return;
+    }
+    fs::rename(source, target, ec);
+    if(ec == errc::cross_device_link)
+    {
+        fs::copy(source, target, fs::copy_options::recursive, ec);
+        error_code ignore;
+        fs::remove_all(ec ? target : source, ignore);
+    }
+    if(ec)
+        WARN("Failed to move '%s' to '%s': %s", from.c_str(), to.c_str(), ec.message().c_str());
+}
+#endif
+
+/**
+ * @return returns directory of the user configuration file.
+ */
+string File::userConfPath()
+{
+#ifdef USE_XDG_BASE_DIR
+    return xdgPath("XDG_CONFIG_HOME", ".config");
+#else
+    return digidocppPath();
+#endif
+}
+
+/**
+ * @return returns directory of the files that can be downloaded again.
+ */
+string File::cachePath()
+{
+#ifdef USE_XDG_BASE_DIR
+    return xdgPath("XDG_CACHE_HOME", ".cache");
+#else
+    return digidocppPath();
+#endif
+}
+
+/**
+ * Moves user data from $HOME/.digidocpp, used by older versions, to XDG base directories.
+ * Existing files in the new location are never overwritten.
+ */
+void File::migrateUserData()
+{
+#ifdef USE_XDG_BASE_DIR
+    const string legacy = digidocppPath();
+    moveIfMissing(path(legacy, "digidocpp.conf"), path(userConfPath(), "digidocpp.conf"));
+    moveIfMissing(path(legacy, "tsl"), path(cachePath(), "tsl"));
+    error_code ec;
+    fs::remove(encodeName(legacy), ec); // Fails when the directory is not empty
 #endif
 }
 

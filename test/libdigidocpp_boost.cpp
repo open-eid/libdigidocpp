@@ -1123,7 +1123,7 @@ BOOST_AUTO_TEST_SUITE_END()
 BOOST_AUTO_TEST_SUITE(ConfSuite)
 BOOST_AUTO_TEST_CASE(XmlConfCase) {
     struct UserConfGuard {
-        fs::path path = util::File::encodeName(util::File::path(util::File::digidocppPath(), "digidocpp.conf"));
+        fs::path path = util::File::encodeName(util::File::path(util::File::userConfPath(), "digidocpp.conf"));
         optional<string> backup;
         UserConfGuard()
         {
@@ -1400,6 +1400,43 @@ BOOST_AUTO_TEST_CASE(FromUriPathRejectsEncodedNul)
         return e.msg().contains("encoded NUL character");
     });
 }
+
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(ANDROID)
+BOOST_AUTO_TEST_CASE(UserPathsFollowXdgBaseDirectories)
+{
+    struct Variable
+    {
+        const char *name;
+        optional<string> previous;
+        explicit Variable(const char *_name): name(_name)
+        {
+            if(const char *value = getenv(name))
+                previous = value;
+        }
+        ~Variable()
+        {
+            if(previous)
+                setenv(name, previous->c_str(), 1);
+            else
+                unsetenv(name);
+        }
+    } config{"XDG_CONFIG_HOME"}, cache{"XDG_CACHE_HOME"};
+    const string home(util::File::directory(util::File::digidocppPath()));
+
+    setenv(config.name, "/xdg/config", 1);
+    setenv(cache.name, "/xdg/cache", 1);
+    BOOST_CHECK_EQUAL(util::File::userConfPath(), "/xdg/config/digidocpp");
+    BOOST_CHECK_EQUAL(util::File::cachePath(), "/xdg/cache/digidocpp");
+
+    for(const char *ignored: {"", "relative/path"})
+    {
+        setenv(config.name, ignored, 1);
+        setenv(cache.name, ignored, 1);
+        BOOST_CHECK_EQUAL(util::File::userConfPath(), home + "/.config/digidocpp");
+        BOOST_CHECK_EQUAL(util::File::cachePath(), home + "/.cache/digidocpp");
+    }
+}
+#endif
 
 BOOST_AUTO_TEST_CASE(HexToBinConvertsHexEncodedStringToBinaryData)
 {

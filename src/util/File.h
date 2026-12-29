@@ -18,9 +18,11 @@ namespace digidoc
         class File
         {
           public:
+              static std::string cachePath();
               static std::string confPath();
               static std::string decodeName(const std::filesystem::path &path);
               static std::string digidocppPath();
+              static void migrateUserData();
               static std::filesystem::path encodeName(std::string_view fileName);
               static time_t modifiedTime(const std::string &path);
               static bool fileExists(const std::string& path);
@@ -41,6 +43,7 @@ namespace digidoc
                   auto pos = path.find_last_of("/\\");
                   return pos == std::string_view::npos ? std::string_view() : path.substr(0, pos);
               }
+              static std::string userConfPath();
               static std::string path(std::string dir, std::string_view relativePath);
               static std::filesystem::path tempFileName();
               static void createDirectory(std::string_view path);

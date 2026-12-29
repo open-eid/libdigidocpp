@@ -75,7 +75,7 @@ public:
 };
 }
 
-const string XmlConf::Private::USER_CONF_LOC = File::path(File::digidocppPath(), "digidocpp.conf");
+const string XmlConf::Private::USER_CONF_LOC = File::path(File::userConfPath(), "digidocpp.conf");
 
 XmlConf::Private::Private(Conf *self, const string &path, string schema)
     : logLevel{"log.level", self->Conf::logLevel()}
