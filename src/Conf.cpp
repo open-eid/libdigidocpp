@@ -32,7 +32,10 @@ Conf* Conf::INSTANCE = nullptr;
 /**
  * Configuration parameters
  */
-Conf::Conf() = default;
+Conf::Conf()
+{
+    File::migrateUserData();
+}
 
 Conf::~Conf() = default;
 
@@ -168,7 +171,7 @@ bool Conf::TSLAutoUpdate() const { return true; }
  */
 string Conf::TSLCache() const
 {
-    return File::path(File::digidocppPath(), "tsl");
+    return File::path(File::cachePath(), "tsl");
 }
 
 /**
